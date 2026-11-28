@@ -74,4 +74,3 @@ func buildKnowledgeContextMessage(results []knowledge.SearchResult, maxTokens in
 	}
 	return b.String(), true
 }
-

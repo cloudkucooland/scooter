@@ -35,7 +35,15 @@ func getKnowledgeEmbedder() (knowledge.Embedder, error) {
 				return
 			}
 		}
-		knowledgeEmbedder, knowledgeEmbedderErr = rknn.NewBGEEmbedder(modelDir)
+		embedder, err := rknn.NewBGEEmbedder(modelDir)
+		if err != nil {
+			log.Printf("BGE-M3 model initialization failed at %s (%v); falling back to lexical-only knowledge search", modelDir, err)
+			knowledgeEmbedder = nil
+			knowledgeEmbedderErr = nil
+			return
+		}
+		knowledgeEmbedder = embedder
+		knowledgeEmbedderErr = nil
 	})
 	return knowledgeEmbedder, knowledgeEmbedderErr
 }

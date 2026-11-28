@@ -441,7 +441,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	}
 
 	if strings.HasPrefix(input, "/help") {
-		helpText := `Scooter Agent Commands:
+		helpText := `Commands:
 - /help: Show this help message
 - /models: List available RKLLM models
 - /model <name>: Switch active RKLLM model

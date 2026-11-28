@@ -115,4 +115,3 @@ func shouldSkipRAG(prompt string) bool {
 		return false
 	}
 }
-

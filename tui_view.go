@@ -348,7 +348,7 @@ func (m model) View() string {
 
 	return fmt.Sprintf(
 		"%s\n%s\n%s\n%s",
-		titleStyle.Render("Scooter Agent"),
+		titleStyle.Render("Scooter"),
 		m.viewport.View(),
 		middle,
 		m.textarea.View(),

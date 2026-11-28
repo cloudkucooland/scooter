@@ -281,6 +281,11 @@ func main() {
 				Usage:   "Ingest a file or glob pattern directly into knowledge base",
 			},
 			&cli.StringFlag{
+				Name:    "knowledge",
+				Aliases: []string{"k"},
+				Usage:   "Search the local knowledge base for a query and exit",
+			},
+			&cli.StringFlag{
 				Name:    "collection",
 				Aliases: []string{"c"},
 				Usage:   "Collection name for direct ingestion (defaults to 'main')",
@@ -294,6 +299,11 @@ func main() {
 				Name:    "imagine",
 				Aliases: []string{"image", "g"},
 				Usage:   "Generate an image locally on the NPU from a text prompt and exit",
+			},
+			&cli.StringFlag{
+				Name:    "describe",
+				Aliases: []string{"desc"},
+				Usage:   "Describe an image file using the RKNN vision model and exit",
 			},
 			&cli.StringFlag{
 				Name:    "output",
@@ -355,6 +365,15 @@ func main() {
 				return runDirectIngest(ingestPath, cmd.Args().Slice(), collection)
 			}
 
+			knowledgeQuery := cmd.String("knowledge")
+			if knowledgeQuery != "" {
+				collection := cmd.String("collection")
+				if collection == "" {
+					collection = "main"
+				}
+				return runDirectKnowledgeSearch(knowledgeQuery, collection)
+			}
+
 			modelName := cmd.String("model")
 			if modelName == "" {
 				modelName = loadConfig().DefaultModel
@@ -363,6 +382,17 @@ func main() {
 			promptText := cmd.String("prompt")
 			if promptText != "" {
 				return runNonInteractive(modelName, toolset, promptText)
+			}
+
+			describeImagePath := cmd.String("describe")
+			if describeImagePath != "" {
+				visionModel := cmd.String("vision-model")
+				summary, elapsed, err := describeImageFile(describeImagePath, visionModel)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("Described image in %.1fs:\n%s\n", elapsed.Seconds(), summary)
+				return nil
 			}
 
 			imaginePrompt := cmd.String("imagine")
@@ -540,6 +570,31 @@ func runDirectIngest(ingestVal string, extraArgs []string, collection string) er
 		fmt.Printf("Completed with %d success(es) and %d error(s).\n", count, len(errors))
 	} else {
 		fmt.Printf("Successfully ingested %d file(s) into collection %q.\n", count, collection)
+	}
+	return nil
+}
+
+func runDirectKnowledgeSearch(query, collection string) error {
+	kdb, err := knowledge.Open()
+	if err != nil {
+		return fmt.Errorf("open knowledge base: %w", err)
+	}
+	defer kdb.Close()
+
+	embedder, _ := getKnowledgeEmbedder()
+
+	results, err := kdb.SearchWithEmbedder(context.Background(), query, collection, 5, embedder)
+	if err != nil {
+		return fmt.Errorf("knowledge search error: %w", err)
+	}
+	if len(results) == 0 {
+		fmt.Printf("No matching knowledge found for %q in collection %q.\n", query, collection)
+		return nil
+	}
+
+	fmt.Printf("Knowledge search results for %q (collection: %q):\n\n", query, collection)
+	for i, r := range results {
+		fmt.Printf("[%d] %s (%s)\n%s\n\n", i+1, r.Title, r.Collection, r.Content)
 	}
 	return nil
 }

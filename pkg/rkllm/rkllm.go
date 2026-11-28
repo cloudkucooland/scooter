@@ -180,9 +180,9 @@ func getRKLLMModelsDir() string {
 		return dir
 	}
 	if homeDir, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(homeDir, "rkllama-models")
+		return filepath.Join(homeDir, "3588-stuff", "rkllm-models")
 	}
-	return "rkllama-models"
+	return "rkllm-models"
 }
 
 func GetDefaultModelName() string {

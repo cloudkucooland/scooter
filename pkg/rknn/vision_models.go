@@ -73,8 +73,6 @@ func ListRKNNVisionModels() []string {
 		roots = append(roots,
 			filepath.Join(homeDir, "3588-stuff", "rknn-models"),
 			filepath.Join(homeDir, "3588-stuff"),
-			filepath.Join(homeDir, "rknn-models"),
-			filepath.Join(homeDir, "rkllama-models"),
 		)
 	}
 	roots = append(roots, "rknn-models", "models", ".")

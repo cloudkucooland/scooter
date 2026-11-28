@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -448,15 +449,11 @@ func (k *KnowledgeDB) Search(query string, collection string, limit int) ([]Sear
 	return results, nil
 }
 
-// quoteFTSQuery turns user text into a literal phrase, avoiding FTS5 operator
-// and punctuation parsing errors while retaining ordinary lexical matching.
-func quoteFTSQuery(query string) string {
-	return `"` + strings.ReplaceAll(strings.TrimSpace(query), `"`, `""`) + `"`
-}
-
 // SearchWithEmbedder combines lexical and vector rankings with reciprocal rank
 // fusion. Vector candidates are restricted to the embedder's exact model
-// version so incompatible dimensions or revisions are never mixed.
+// version so incompatible dimensions or revisions are never mixed. If query
+// embedding or vector lookup fails (such as while the LLM occupies the NPU),
+// it falls back to lexical search.
 func (k *KnowledgeDB) SearchWithEmbedder(ctx context.Context, query, collection string, limit int, embedder Embedder) ([]SearchResult, error) {
 	if limit <= 0 {
 		limit = 5
@@ -469,7 +466,8 @@ func (k *KnowledgeDB) SearchWithEmbedder(ctx context.Context, query, collection 
 	}
 	queryVector, err := embedder.Embed(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("embed knowledge search query: %w", err)
+		log.Printf("embed knowledge search query: %v; falling back to lexical search", err)
+		return k.Search(query, collection, limit)
 	}
 	candidateLimit := limit * 4
 	if candidateLimit < 20 {
@@ -484,9 +482,27 @@ func (k *KnowledgeDB) SearchWithEmbedder(ctx context.Context, query, collection 
 	}
 	dense, err := k.searchVectors(queryVector, collection, embedder.Model(), embedder.ModelVersion(), candidateLimit)
 	if err != nil {
-		return nil, err
+		log.Printf("vector knowledge search: %v; falling back to lexical search", err)
+		if len(lexical) > limit {
+			return lexical[:limit], nil
+		}
+		return lexical, nil
 	}
 	return reciprocalRankFusion(lexical, dense, limit), nil
+}
+
+// quoteFTSQuery quotes each whitespace-separated term so punctuation and FTS5
+// operators do not cause syntax errors, while still matching non-adjacent terms.
+func quoteFTSQuery(query string) string {
+	fields := strings.Fields(query)
+	if len(fields) == 0 {
+		return `""`
+	}
+	quoted := make([]string, 0, len(fields))
+	for _, field := range fields {
+		quoted = append(quoted, `"`+strings.ReplaceAll(field, `"`, `""`)+`"`)
+	}
+	return strings.Join(quoted, " ")
 }
 
 func (k *KnowledgeDB) searchVectors(queryVector []float32, collection, model, modelVersion string, limit int) ([]SearchResult, error) {

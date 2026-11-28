@@ -38,20 +38,20 @@ var (
 	defaultConfig = Config{
 		DefaultContextTokens:   4096,
 		MinContextTokens:       1024,
-		MaxContextTokens:       128 * 1024,
+		MaxContextTokens:       128 * 1024, // librkllm caps out at 16k, but cloud models are larger
 		ContextSafetyTokens:    256,
 		SummaryReserveTokens:   512,
 		HydrationTokenLimit:    1000,
 		DefaultModel:           "qwen3-4b",
-		RKLLMLib:               "librkllmrt.so",
+		RKLLMLib:               "/usr/lib/librkllmrt.so",
 		RKLLMCacheEnabled:      true,
 		DefaultRKNNModel:       "lcm-ssd-1b-rknn",
-		DefaultRKNNVisionModel: "mobilenet_v1.rknn",
+		DefaultRKNNVisionModel: "resnet50-v2-7.rknn",
 		RKNNLib:                "/usr/lib/librknnrt.so",
 		MaxGrepFileSize:        2 * 1024 * 1024,
 		MaxShellOutputSize:     64 * 1024,
 		DefaultToolset:         "all",
-		GoogleGenAIModel:       "gemini-2.5-flash",
+		GoogleGenAIModel:       "gemini-3.5-flash",
 	}
 
 	configMu      sync.RWMutex
@@ -316,7 +316,7 @@ func getRKNNModelsDir() string {
 	if homeDir, err := os.UserHomeDir(); err == nil {
 		candidates = append(candidates,
 			filepath.Join(homeDir, "3588-stuff", "rknn-models", "lcm-ssd-1b-rknn"),
-			filepath.Join(homeDir, "rkllama-models", "rknn-models", "lcm-ssd-1b-rknn"),
+			filepath.Join(homeDir, "rknn-models", "lcm-ssd-1b-rknn"),
 		)
 	}
 	for _, candidate := range candidates {

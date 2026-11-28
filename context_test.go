@@ -81,7 +81,7 @@ func TestDetectContextLength(t *testing.T) {
 		path string
 		want int
 	}{
-		{"/home/scot/rkllama-models/qwen3-4b-16k/qwen3-4b.rkllm", 16384},
+		{"/home/scot/3588-stuff/rkllm-models/qwen3-4b-16k/qwen3-4b.rkllm", 16384},
 		{"gemma-4-E2B-it-RKLLM-RK3588-W8A8-ctx16k", 16384},
 		{"models/deepseek-8k.rkllm", 8192},
 		{"models/qwen3.5-4b/qwen.rkllm", 4096}, // 4b is parameters, not context k

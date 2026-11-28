@@ -134,6 +134,25 @@ func historyNeedsCompression(history []Message) bool {
 	return total+reserve+getContextSafetyTokens() > limit
 }
 
+// availablePromptTokens returns the estimated token budget remaining for
+// conversation turns after accounting for response/safety/summary reserves,
+// tool instructions, and non-summary system prompts.
+func availablePromptTokens(history []Message) int {
+	limit := getActiveContextLimit()
+	reserve := getResponseReserveTokens(limit) + getContextSafetyTokens() + getSummaryReserveTokens()
+	budget := limit - reserve - (estimateTokens(buildToolInstructions(getSystemTools())) + 4)
+
+	for _, msg := range history {
+		if msg.Role == "system" && !strings.HasPrefix(msg.Content, conversationSummaryLabel) {
+			budget -= estimateMessageTokens(msg)
+		}
+	}
+	if budget < 0 {
+		return 0
+	}
+	return budget
+}
+
 // planCompression retains system context and as much recent conversation as
 // fits, reserving room for a short durable summary of the older turns.
 func planCompression(history []Message, force bool) (source, retained []Message) {
@@ -155,16 +174,7 @@ func planCompression(history []Message, force bool) (source, retained []Message)
 		return source, retained
 	}
 
-	limit := getActiveContextLimit()
-	reserve := getResponseReserveTokens(limit)
-	budget := limit - reserve - getContextSafetyTokens() - getSummaryReserveTokens()
-	budget -= estimateTokens(buildToolInstructions(getSystemTools())) + 4
-	for _, msg := range retained {
-		budget -= estimateMessageTokens(msg)
-	}
-	if budget < 0 {
-		budget = 0
-	}
+	budget := availablePromptTokens(history)
 
 	var recent []Message
 	used := 0
@@ -212,22 +222,6 @@ func renderMessages(messages []Message) string {
 	}
 	return sb.String()
 }
-
-/* func truncateToTokenBudget(text string, budget int) string {
-	if budget <= 0 {
-		return "[content omitted for context budget]"
-	}
-	if estimateTokens(text) <= budget {
-		return text
-	}
-	runes := []rune(text)
-	maxRunes := budget * 3
-	if maxRunes < 32 || len(runes) <= maxRunes {
-		return string(runes[:min(len(runes), maxRunes)]) + "\n[truncated for context budget]"
-	}
-	half := (maxRunes - 32) / 2
-	return string(runes[:half]) + "\n[... truncated for context budget ...]\n" + string(runes[len(runes)-half:])
-} */
 
 func truncateToTokenBudget(text string, budget int) string {
 	if budget <= 0 {
