@@ -53,6 +53,7 @@ type model struct {
 	toolCallCount       int
 	seenToolCalls       map[string]bool
 	historyGeneration   uint64
+	activeCollection    string
 }
 
 const streamRenderInterval = 75 * time.Millisecond

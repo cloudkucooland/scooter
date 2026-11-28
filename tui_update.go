@@ -458,6 +458,8 @@ func (m *model) handleCommand(input string) tea.Cmd {
 - /disablecache: Disable prompt caching and remove cache files
 - /enablecache: Enable prompt caching for the next request
 - /file <path>: Load a local file into the conversation
+- /collection [name]: View or change active knowledge collection (or 'all' for global)
+- /knowledge <query>: Search knowledge base with active collection filter
 - /status: Check RKLLM backend status
 - /imagine [--out FILE.png] [--steps N] [--seed N] [--guidance SCALE] [--negative "TEXT|none"] <prompt>
 - /quit: Exit Scooter
@@ -682,6 +684,38 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		return nil
 	}
 
+	if strings.HasPrefix(input, "/collection") {
+		arg := strings.TrimSpace(strings.TrimPrefix(input, "/collection"))
+		kdb, err := knowledge.Open()
+		if err != nil {
+			m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "Error opening knowledge db: " + err.Error()})
+		} else {
+			defer kdb.Close()
+			if arg == "" {
+				cols, _ := kdb.ListCollections()
+				active := m.activeCollection
+				if active == "" {
+					active = "(all collections / global search)"
+				}
+				msg := fmt.Sprintf("Active knowledge collection: %s\nAvailable collections: %s", active, strings.Join(cols, ", "))
+				if len(cols) == 0 {
+					msg = fmt.Sprintf("Active knowledge collection: %s\nNo collections found in knowledge base.", active)
+				}
+				m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: msg})
+			} else {
+				if arg == "all" || arg == "none" || arg == "-" || arg == "global" {
+					m.activeCollection = ""
+					m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "Active knowledge collection reset to global (all collections)."})
+				} else {
+					m.activeCollection = arg
+					m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: fmt.Sprintf("Active knowledge collection set to %q.", arg)})
+				}
+			}
+		}
+		m.refreshViewport()
+		return nil
+	}
+
 	if strings.HasPrefix(input, "/ingest ") {
 		filePath := strings.TrimSpace(strings.TrimPrefix(input, "/ingest "))
 		kdb, err := knowledge.Open()
@@ -695,11 +729,15 @@ func (m *model) handleCommand(input string) tea.Cmd {
 				m.refreshViewport()
 				return nil
 			}
-			docID, err := kdb.IngestFileWithEmbedder(context.Background(), filePath, "main", embedder)
+			collection := m.activeCollection
+			if collection == "" {
+				collection = "main"
+			}
+			docID, err := kdb.IngestFileWithEmbedder(context.Background(), filePath, collection, embedder)
 			if err != nil {
 				m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "Error ingesting file " + filePath + ": " + err.Error()})
 			} else {
-				m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: fmt.Sprintf("Successfully ingested %s (Doc ID: %s) into knowledge base.", filePath, docID)})
+				m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: fmt.Sprintf("Successfully ingested %s into collection %q (Doc ID: %s)", filePath, collection, docID)})
 			}
 		}
 		m.refreshViewport()
@@ -719,14 +757,18 @@ func (m *model) handleCommand(input string) tea.Cmd {
 				m.refreshViewport()
 				return nil
 			}
-			results, err := kdb.SearchWithEmbedder(context.Background(), query, "", 5, embedder)
+			results, err := kdb.SearchWithEmbedder(context.Background(), query, m.activeCollection, 5, embedder)
 			if err != nil {
 				m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "Knowledge search error: " + err.Error()})
 			} else if len(results) == 0 {
-				m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "No matching knowledge found for: " + query})
+				m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: fmt.Sprintf("No matching knowledge found for %q (collection: %q)", query, m.activeCollection)})
 			} else {
 				var sb strings.Builder
-				sb.WriteString(fmt.Sprintf("Knowledge search results for %q:\n\n", query))
+				collLabel := m.activeCollection
+				if collLabel == "" {
+					collLabel = "all"
+				}
+				sb.WriteString(fmt.Sprintf("Knowledge search results for %q (collection: %s):\n\n", query, collLabel))
 				for i, r := range results {
 					sb.WriteString(fmt.Sprintf("[%d] **%s** (%s)\n%s\n\n", i+1, r.Title, r.Collection, r.Content))
 				}
@@ -802,7 +844,19 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.streamCancel = cancel
 
-	go rkllm.StreamRKLLM(ctx, m.modelName, m.chatHistory, m.streamChan)
+	var kdb *knowledge.KnowledgeDB
+	var embedder knowledge.Embedder
+	if k, err := knowledge.Open(); err == nil {
+		kdb = k
+		defer kdb.Close()
+		embedder, _ = getKnowledgeEmbedder()
+	}
+	turnMessages := buildTurnMessages(ctx, kdb, embedder, m.chatHistory[:len(m.chatHistory)-1], input, RAGTurnOptions{
+		Collection: m.activeCollection,
+		Limit:      5,
+	})
+
+	go rkllm.StreamRKLLM(ctx, m.modelName, turnMessages, m.streamChan)
 	return waitForStream(m.streamChan)
 }
 
