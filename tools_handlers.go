@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"codeberg.org/indievisible/scooter/pkg/config"
 )
 
 func webFetch(prompt string, rawArgs json.RawMessage) string {
@@ -350,7 +352,7 @@ func readGrepFile(path string) ([]byte, bool) {
 		_ = f.Close()
 		return nil, false
 	}
-	content, readErr := io.ReadAll(io.LimitReader(f, getMaxGrepFileSize()))
+	content, readErr := io.ReadAll(io.LimitReader(f, config.GetMaxGrepFileSize()))
 	closeErr := f.Close()
 	if readErr != nil || closeErr != nil {
 		return nil, false
@@ -389,7 +391,7 @@ func runShell(command string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = workingDir
-	output := &cappedBuffer{max: getMaxShellOutputSize()}
+	output := &cappedBuffer{max: config.GetMaxShellOutputSize()}
 	cmd.Stdout = output
 	cmd.Stderr = output
 	err := cmd.Run()
@@ -523,7 +525,7 @@ func runGit(subcommand string, pathArg string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = workingDir
-	output := &cappedBuffer{max: getMaxShellOutputSize()}
+	output := &cappedBuffer{max: config.GetMaxShellOutputSize()}
 	cmd.Stdout = output
 	cmd.Stderr = output
 	err := cmd.Run()
@@ -559,7 +561,7 @@ func applyPatch(patchText string) string {
 	cmd := exec.CommandContext(ctx, patchCommand)
 	cmd.Dir = workingDir
 	cmd.Stdin = strings.NewReader(patchText)
-	output := &cappedBuffer{max: getMaxShellOutputSize()}
+	output := &cappedBuffer{max: config.GetMaxShellOutputSize()}
 	cmd.Stdout = output
 	cmd.Stderr = output
 	err = cmd.Run()

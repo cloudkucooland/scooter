@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 	"google.golang.org/genai"
 )
@@ -266,12 +267,12 @@ func dispatchToolCall(name string, rawArgs json.RawMessage) string {
 			return "System Error: prompt is required"
 		}
 
-		apiKey := getGoogleAPIKey()
+		apiKey := config.GetGoogleAPIKey()
 		if apiKey == "" {
 			return "System Error: Google API key is not configured. Set GOOGLE_API_KEY environment variable or 'google_api_key' in your config file (~/.config/scooter/config.json)."
 		}
 
-		modelName := getGoogleGenAIModel()
+		modelName := config.GetGoogleGenAIModel()
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
@@ -512,7 +513,7 @@ func dispatchToolCall(name string, rawArgs json.RawMessage) string {
 			}
 
 			info, err := d.Info()
-			if err != nil || !info.Mode().IsRegular() || info.Size() > getMaxGrepFileSize() {
+			if err != nil || !info.Mode().IsRegular() || info.Size() > config.GetMaxGrepFileSize() {
 				return nil
 			}
 

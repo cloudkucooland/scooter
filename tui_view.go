@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
 	tea "github.com/charmbracelet/bubbletea"
@@ -38,7 +39,7 @@ func (m model) renderStatusBar() string {
 	}
 
 	cacheDisplay := "Cache: ⚡"
-	if !loadConfig().RKLLMCacheEnabled {
+	if !config.LoadConfig().RKLLMCacheEnabled {
 		cacheDisplay = "Cache: off"
 	}
 

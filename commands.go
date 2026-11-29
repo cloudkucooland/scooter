@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
 	tea "github.com/charmbracelet/bubbletea"
@@ -29,7 +30,7 @@ func summarizeCmd(modelName string, messages, retained []Message, generation uin
 			return SummaryMessage{Err: err, Generation: generation}
 		}
 		return SummaryMessage{
-			Summary:    truncateToTokenBudget(summaryText, getSummaryReserveTokens()),
+			Summary:    truncateToTokenBudget(summaryText, config.GetSummaryReserveTokens()),
 			Retained:   retained,
 			Generation: generation,
 		}

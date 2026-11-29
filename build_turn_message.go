@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 )
 
@@ -81,7 +82,7 @@ func buildTurnMessages(
 // turns, summaries, or response/safety reserves.
 func defaultRAGTokenBudget(history []Message) int {
 	limit := getActiveContextLimit()
-	reserve := getResponseReserveTokens(limit) + getContextSafetyTokens() + getSummaryReserveTokens()
+	reserve := getResponseReserveTokens(limit) + config.GetContextSafetyTokens() + config.GetSummaryReserveTokens()
 	used := estimateTokens(buildToolInstructions(getSystemTools())) + 4
 	for _, msg := range history {
 		used += estimateMessageTokens(msg)

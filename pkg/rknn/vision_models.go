@@ -41,7 +41,7 @@ func ListRKNNVisionModels() []string {
 	}
 
 	// 1. Active vision model
-	if val := config.GetActiveRKNNVisionModel(); val != "" {
+	if val := config.GetConfiguredRKNNVisionModel(); val != "" {
 		addModel(val)
 	}
 
@@ -104,7 +104,7 @@ func GetRKNNVisionModelPath(modelName string) string {
 		}
 	}
 
-	if val := strings.TrimSpace(config.GetActiveRKNNVisionModel()); val != "" {
+	if val := strings.TrimSpace(config.GetConfiguredRKNNVisionModel()); val != "" {
 		if IsValidVisionModelFile(val) {
 			if abs, err := filepath.Abs(val); err == nil {
 				return abs

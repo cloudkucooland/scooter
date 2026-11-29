@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"codeberg.org/indievisible/scooter/pkg/config"
 )
 
 var binaryFileExts = map[string]bool{
@@ -63,7 +65,7 @@ func resolveToolset(name string) string {
 	if name = strings.TrimSpace(name); name != "" {
 		return name
 	}
-	if configured := strings.TrimSpace(loadConfig().DefaultToolset); configured != "" {
+	if configured := strings.TrimSpace(config.LoadConfig().DefaultToolset); configured != "" {
 		return configured
 	}
 	return "all"

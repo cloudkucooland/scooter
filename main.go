@@ -123,7 +123,7 @@ func loadHistoryObjects() []Message {
 		var msg Message
 		if err := decoder.Decode(&msg); err == nil {
 			if msg.Role == "system" && strings.HasPrefix(msg.Content, "Context loaded from ") {
-				msg.Content = truncateToTokenBudget(msg.Content, getHydrationTokenLimit())
+				msg.Content = truncateToTokenBudget(msg.Content, config.GetHydrationTokenLimit())
 			}
 			history = append(history, msg)
 		} else {
@@ -139,7 +139,7 @@ func loadHydrationContext() *Message {
 	for _, file := range files {
 		content, err := os.ReadFile(file)
 		if err == nil && len(strings.TrimSpace(string(content))) > 0 {
-			boundedContent := truncateToTokenBudget(string(content), getHydrationTokenLimit())
+			boundedContent := truncateToTokenBudget(string(content), config.GetHydrationTokenLimit())
 			return &Message{
 				Role:    "system",
 				Content: fmt.Sprintf("Context loaded from %s:\n%s", file, boundedContent),
@@ -229,7 +229,7 @@ func main() {
 	rkllm.GetActiveToolset = GetActiveToolset
 	rkllm.GetCacheFile = getCacheFile
 	rkllm.IsCacheEnabled = func() bool {
-		return loadConfig().RKLLMCacheEnabled
+		return config.LoadConfig().RKLLMCacheEnabled
 	}
 	rkllm.BuildSystemPrompt = func() string {
 		base := buildToolInstructions(getSystemTools())
@@ -370,7 +370,7 @@ func main() {
 
 			modelName := cmd.String("model")
 			if modelName == "" {
-				modelName = loadConfig().DefaultModel
+				modelName = config.LoadConfig().DefaultModel
 			}
 
 			promptText := cmd.String("prompt")

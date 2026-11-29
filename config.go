@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"strings"
 	"sync"
 
 	"codeberg.org/indievisible/scooter/pkg/config"
@@ -11,68 +9,13 @@ import (
 
 type Config = config.Config
 
+
 var (
-	defaultConfig           = config.DefaultConfig
 	activeRKNNModelMu       sync.RWMutex
 	activeRKNNModel         string
 	activeRKNNVisionModelMu sync.RWMutex
 	activeRKNNVisionModel   string
 )
-
-func loadConfig() Config {
-	return config.LoadConfig()
-}
-
-func reloadConfig() Config {
-	return config.ReloadConfig()
-}
-
-func saveConfig(cfg Config) error {
-	return config.SaveConfig(cfg)
-}
-
-func getDefaultContextTokens() int {
-	return config.GetDefaultContextTokens()
-}
-
-func getMinContextTokens() int {
-	return config.GetMinContextTokens()
-}
-
-func getMaxContextTokens() int {
-	return config.GetMaxContextTokens()
-}
-
-func getContextSafetyTokens() int {
-	return config.GetContextSafetyTokens()
-}
-
-func getSummaryReserveTokens() int {
-	return config.GetSummaryReserveTokens()
-}
-
-func getHydrationTokenLimit() int {
-	return config.GetHydrationTokenLimit()
-}
-
-func getMaxGrepFileSize() int64 {
-	return config.GetMaxGrepFileSize()
-}
-
-func getMaxShellOutputSize() int {
-	return config.GetMaxShellOutputSize()
-}
-
-func getGoogleAPIKey() string {
-	return config.GetGoogleAPIKey()
-}
-
-func getGoogleGenAIModel() string {
-	return config.GetGoogleGenAIModel()
-}
-
-func init() {
-}
 
 func getActiveRKNNModel() string {
 	activeRKNNModelMu.RLock()
@@ -80,7 +23,7 @@ func getActiveRKNNModel() string {
 	if activeRKNNModel != "" {
 		return activeRKNNModel
 	}
-	return config.GetActiveRKNNModel()
+	return config.GetConfiguredRKNNModel()
 }
 
 func setActiveRKNNModel(m string) {
@@ -99,27 +42,11 @@ func getActiveRKNNVisionModel() string {
 	if activeRKNNVisionModel != "" {
 		return activeRKNNVisionModel
 	}
-	return config.GetActiveRKNNVisionModel()
+	return config.GetConfiguredRKNNVisionModel()
 }
 
 func setActiveRKNNVisionModel(m string) {
 	activeRKNNVisionModelMu.Lock()
 	defer activeRKNNVisionModelMu.Unlock()
 	activeRKNNVisionModel = m
-}
-
-func getActiveRKNNVisionModelPath() string {
-	return rknn.GetRKNNVisionModelPath(getActiveRKNNVisionModel())
-}
-
-func getRKNNModelsDir() string {
-	return config.GetRKNNModelsDir()
-}
-
-func syncRKNNEnv() {
-	if os.Getenv("RKNN_LIB") == "" {
-		if lib := strings.TrimSpace(config.GetRKNNLib()); lib != "" {
-			_ = os.Setenv("RKNN_LIB", lib)
-		}
-	}
 }

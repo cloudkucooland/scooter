@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -353,7 +354,7 @@ func GetBGEM3ModelDir() string {
 	return ""
 }
 
-func GetActiveRKNNModel() string {
+func GetConfiguredRKNNModel() string {
 	if env := strings.TrimSpace(os.Getenv("SCOOTER_RKNN_MODEL")); env != "" {
 		return env
 	}
@@ -366,7 +367,7 @@ func GetActiveRKNNModel() string {
 	return DefaultConfig.DefaultRKNNModel
 }
 
-func GetActiveRKNNVisionModel() string {
+func GetConfiguredRKNNVisionModel() string {
 	if env := strings.TrimSpace(os.Getenv("SCOOTER_RKNN_VISION_MODEL")); env != "" {
 		return env
 	}
@@ -412,12 +413,24 @@ func GetTaskPath() string {
 	if p := LoadConfig().TaskPath; p != "" {
 		return p
 	}
+	targetDir := ""
+	if cwd, err := os.Getwd(); err == nil {
+		targetDir, _ = filepath.Abs(cwd)
+	}
+	hash := sha256.Sum256([]byte(targetDir))
+	hashHex := fmt.Sprintf("%x", hash)[:12]
+	base := filepath.Base(targetDir)
+	if base == "" || base == "." || base == "/" {
+		base = "root"
+	}
+	filename := fmt.Sprintf("tasks_%s_%s.json", base, hashHex)
+
 	if userCache, err := os.UserCacheDir(); err == nil {
 		dir := filepath.Join(userCache, "scooter")
 		_ = os.MkdirAll(dir, 0755)
-		return filepath.Join(dir, "tasks.json")
+		return filepath.Join(dir, filename)
 	}
-	return "tasks.json"
+	return filename
 }
 
 func GetLogFilePath() string {

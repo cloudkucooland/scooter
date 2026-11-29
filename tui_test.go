@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -141,7 +142,7 @@ func TestDisableAndEnableCacheCommands(t *testing.T) {
 	if cmd1 != nil {
 		t.Errorf("expected nil cmd for /disablecache, got %v", cmd1)
 	}
-	if loadConfig().RKLLMCacheEnabled {
+	if config.LoadConfig().RKLLMCacheEnabled {
 		t.Errorf("expected RKLLMCacheEnabled to be false after /disablecache")
 	}
 
@@ -149,7 +150,7 @@ func TestDisableAndEnableCacheCommands(t *testing.T) {
 	if cmd2 != nil {
 		t.Errorf("expected nil cmd for /enablecache, got %v", cmd2)
 	}
-	if !loadConfig().RKLLMCacheEnabled {
+	if !config.LoadConfig().RKLLMCacheEnabled {
 		t.Errorf("expected RKLLMCacheEnabled to be true after /enablecache")
 	}
 }
@@ -162,16 +163,16 @@ func TestStatusBarCacheIndicator(t *testing.T) {
 		currentBuffer: &strings.Builder{},
 	}
 
-	cfg := loadConfig()
+	cfg := config.LoadConfig()
 	cfg.RKLLMCacheEnabled = true
-	_ = saveConfig(cfg)
+	_ = config.SaveConfig(cfg)
 	statusBar1 := m.renderStatusBar()
 	if !strings.Contains(statusBar1, "Cache: ⚡") {
 		t.Errorf("expected status bar to contain 'Cache: ⚡', got %q", statusBar1)
 	}
 
 	cfg.RKLLMCacheEnabled = false
-	_ = saveConfig(cfg)
+	_ = config.SaveConfig(cfg)
 	statusBar2 := m.renderStatusBar()
 	if !strings.Contains(statusBar2, "Cache: off") {
 		t.Errorf("expected status bar to contain 'Cache: off', got %q", statusBar2)
@@ -179,7 +180,7 @@ func TestStatusBarCacheIndicator(t *testing.T) {
 
 	// restore
 	cfg.RKLLMCacheEnabled = true
-	_ = saveConfig(cfg)
+	_ = config.SaveConfig(cfg)
 }
 
 func TestCacheCommandsInAvailableCommands(t *testing.T) {

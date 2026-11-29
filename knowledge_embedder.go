@@ -25,7 +25,7 @@ func getKnowledgeEmbedder() (knowledge.Embedder, error) {
 	knowledgeEmbedderOnce.Do(func() {
 		modelDir := strings.TrimSpace(config.GetBGEM3ModelDir())
 		if modelDir == "" {
-			if cfgDir := strings.TrimSpace(loadConfig().RKNNModelsDir); cfgDir != "" {
+			if cfgDir := strings.TrimSpace(config.LoadConfig().RKNNModelsDir); cfgDir != "" {
 				directModel := filepath.Join(cfgDir, "bge-m3_dynamic.rknn")
 				nestedDir := filepath.Join(cfgDir, rknn.BGEModelName)
 				nestedModel := filepath.Join(nestedDir, "bge-m3_dynamic.rknn")

@@ -71,7 +71,7 @@ func ListRKNNModels() []string {
 	}
 
 	// 1. Active model
-	if val := strings.TrimSpace(config.GetActiveRKNNModel()); val != "" {
+	if val := strings.TrimSpace(config.GetConfiguredRKNNModel()); val != "" {
 		norm := NormalizeRKNNModelPath(val)
 		if IsValidRKNNModelDir(norm) {
 			addModel(norm)
@@ -136,7 +136,7 @@ func ListRKNNModels() []string {
 
 // GetDefaultRKNNModelName returns default RKNN model path or identifier
 func GetDefaultRKNNModelName() string {
-	if val := strings.TrimSpace(config.GetActiveRKNNModel()); val != "" {
+	if val := strings.TrimSpace(config.GetConfiguredRKNNModel()); val != "" {
 		return GetRKNNModelPath(val)
 	}
 	return GetRKNNModelPath("lcm-ssd-1b-rknn")
@@ -161,7 +161,7 @@ func GetRKNNModelPath(modelName string) string {
 	}
 
 	if clean == "" {
-		if val := strings.TrimSpace(config.GetActiveRKNNModel()); val != "" {
+		if val := strings.TrimSpace(config.GetConfiguredRKNNModel()); val != "" {
 			norm := NormalizeRKNNModelPath(val)
 			if IsValidRKNNModelDir(norm) {
 				if abs, err := filepath.Abs(norm); err == nil {

@@ -17,7 +17,7 @@ const (
 
 var (
 	contextMu          sync.RWMutex
-	activeContextLimit = getDefaultContextTokens()
+	activeContextLimit = config.GetDefaultContextTokens()
 	contextPathRegex   = regexp.MustCompile(`(?i)(?:ctx|[-_/])(\d{1,3})k\b`)
 )
 
@@ -28,8 +28,8 @@ func getActiveContextLimit() int {
 }
 
 func setActiveContextLimit(tokens int) int {
-	minTok := getMinContextTokens()
-	maxTok := getMaxContextTokens()
+	minTok := config.GetMinContextTokens()
+	maxTok := config.GetMaxContextTokens()
 	if tokens < minTok {
 		tokens = minTok
 	}
@@ -70,7 +70,7 @@ func parseContextSize(raw string) (int, error) {
 }
 
 func detectContextLength(path string) int {
-	minTok := getMinContextTokens()
+	minTok := config.GetMinContextTokens()
 	if ctxLen := config.GetRKLLMContextLen(); ctxLen >= minTok {
 		return ctxLen
 	}
@@ -83,7 +83,7 @@ func detectContextLength(path string) int {
 		}
 	}
 
-	return getDefaultContextTokens()
+	return config.GetDefaultContextTokens()
 }
 
 // estimateTokens deliberately overestimates normal English and source code.
@@ -125,7 +125,7 @@ func historyNeedsCompression(history []Message) bool {
 	for _, msg := range history {
 		total += estimateMessageTokens(msg)
 	}
-	return total+reserve+getContextSafetyTokens() > limit
+	return total+reserve+config.GetContextSafetyTokens() > limit
 }
 
 // availablePromptTokens returns the estimated token budget remaining for
@@ -133,7 +133,7 @@ func historyNeedsCompression(history []Message) bool {
 // tool instructions, and non-summary system prompts.
 func availablePromptTokens(history []Message) int {
 	limit := getActiveContextLimit()
-	reserve := getResponseReserveTokens(limit) + getContextSafetyTokens() + getSummaryReserveTokens()
+	reserve := getResponseReserveTokens(limit) + config.GetContextSafetyTokens() + config.GetSummaryReserveTokens()
 	budget := limit - reserve - (estimateTokens(buildToolInstructions(getSystemTools())) + 4)
 
 	for _, msg := range history {

@@ -5,18 +5,20 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"codeberg.org/indievisible/scooter/pkg/config"
 )
 
 func TestConfigDefaults(t *testing.T) {
 	orig := os.Getenv("SCOOTER_CONFIG_FILE")
 	defer func() {
 		os.Setenv("SCOOTER_CONFIG_FILE", orig)
-		reloadConfig()
+		config.ReloadConfig()
 	}()
 	os.Setenv("SCOOTER_CONFIG_FILE", "/nonexistent/path/config.json")
-	reloadConfig()
+	config.ReloadConfig()
 
-	cfg := loadConfig()
+	cfg := config.LoadConfig()
 	if cfg.DefaultContextTokens != 4096 {
 		t.Fatalf("expected DefaultContextTokens 4096, got %d", cfg.DefaultContextTokens)
 	}
@@ -45,12 +47,12 @@ func TestConfigCustomFile(t *testing.T) {
 	orig := os.Getenv("SCOOTER_CONFIG_FILE")
 	defer func() {
 		os.Setenv("SCOOTER_CONFIG_FILE", orig)
-		reloadConfig()
+		config.ReloadConfig()
 	}()
 	os.Setenv("SCOOTER_CONFIG_FILE", configFile)
-	reloadConfig()
+	config.ReloadConfig()
 
-	cfg := loadConfig()
+	cfg := config.LoadConfig()
 	if cfg.DefaultContextTokens != 8192 {
 		t.Fatalf("expected DefaultContextTokens 8192, got %d", cfg.DefaultContextTokens)
 	}

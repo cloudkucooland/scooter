@@ -35,8 +35,6 @@ func describeImageFileWithContext(ctx context.Context, imagePath, modelName stri
 		}
 	}
 
-	syncRKNNEnv()
-
 	// Release active RKLLM CMA memory before loading vision model
 	rkllm.CloseRKLLMSession()
 

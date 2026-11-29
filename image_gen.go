@@ -81,7 +81,6 @@ func generateImageFileWithModelAndContext(ctx context.Context, modelDir, prompt,
 		return "", 0, err
 	}
 
-	syncRKNNEnv()
 	if strings.TrimSpace(modelDir) == "" {
 		modelDir = getActiveRKNNModelPath()
 	} else {

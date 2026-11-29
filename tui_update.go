@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
@@ -475,9 +476,9 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	}
 
 	if strings.HasPrefix(input, "/disablecache") {
-		cfg := loadConfig()
+		cfg := config.LoadConfig()
 		cfg.RKLLMCacheEnabled = false
-		_ = saveConfig(cfg)
+		_ = config.SaveConfig(cfg)
 		removePromptCacheFiles()
 		_ = os.Setenv("RKLLM_CACHE_ENABLED", "false")
 		m.chatHistory = append(m.chatHistory, Message{
@@ -489,9 +490,9 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	}
 
 	if strings.HasPrefix(input, "/enablecache") {
-		cfg := loadConfig()
+		cfg := config.LoadConfig()
 		cfg.RKLLMCacheEnabled = true
-		_ = saveConfig(cfg)
+		_ = config.SaveConfig(cfg)
 		_ = os.Setenv("RKLLM_CACHE_ENABLED", "true")
 
 		m.chatHistory = append(m.chatHistory, Message{
