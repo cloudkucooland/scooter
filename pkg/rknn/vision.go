@@ -258,10 +258,10 @@ func (vp *VisionPipeline) Describe(ctx context.Context, img image.Image) (*Visio
 		Index:      0,
 	}
 
-	if ret := callRKNNOutputsGet(vp.ctx.handle, 1, out); ret != 0 {
+	if ret := rknnOutputsGet(vp.ctx.handle, 1, out, nil); ret != 0 {
 		return nil, fmt.Errorf("rknn_outputs_get failed: %d", ret)
 	}
-	defer callRKNNOutputsRelease(vp.ctx.handle, 1, out)
+	defer rknnOutputsRelease(vp.ctx.handle, 1, out)
 
 	if out.Buf == nil || out.Size == 0 {
 		return nil, fmt.Errorf("rknn_outputs_get returned empty buffer")

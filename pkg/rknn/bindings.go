@@ -108,20 +108,17 @@ var (
 	libErr  error
 	lib     uintptr
 
-	rknnInit              func(ctx *Context, model unsafe.Pointer, size uint32, flag uint32, extend unsafe.Pointer) int32
-	rknnDestroy           func(ctx Context) int32
-	rknnSetCoreMask       func(ctx Context, coreMask uint32) int32
-	rknnQuery             func(ctx Context, cmd uint32, info unsafe.Pointer, size uint32) int32
-	rknnInputsSet         func(ctx Context, nInputs uint32, inputs *Input) int32
-	rknnRun               func(ctx Context, extend unsafe.Pointer) int32
-	rknnOutputsGet        func(ctx Context, nOutputs uint32, outputs *Output, extend unsafe.Pointer) int32
-	rknnOutputsRelease    func(ctx Context, nOutputs uint32, outputs *Output) int32
-	rknnCreateMem         func(ctx Context, size uint32) *TensorMem
-	rknnDestroyMem        func(ctx Context, mem *TensorMem) int32
-	rknnSetIOMem          func(ctx Context, mem *TensorMem, attr *TensorAttr) int32
-	rknnSetInputShapesSym uintptr
-	rknnSetInputShapesFn  func(ctx Context, nInputs uint32, attrs *TensorAttr) int32
-	rknnSetInputShapesMu  sync.Mutex
+	rknnInit           func(ctx *Context, model unsafe.Pointer, size uint32, flag uint32, extend unsafe.Pointer) int32
+	rknnDestroy        func(ctx Context) int32
+	rknnSetCoreMask    func(ctx Context, coreMask uint32) int32
+	rknnQuery          func(ctx Context, cmd uint32, info unsafe.Pointer, size uint32) int32
+	rknnInputsSet      func(ctx Context, nInputs uint32, inputs *Input) int32
+	rknnRun            func(ctx Context, extend unsafe.Pointer) int32
+	rknnOutputsGet     func(ctx Context, nOutputs uint32, outputs *Output, extend unsafe.Pointer) int32
+	rknnOutputsRelease func(ctx Context, nOutputs uint32, outputs *Output) int32
+	rknnCreateMem      func(ctx Context, size uint32) *TensorMem
+	rknnDestroyMem     func(ctx Context, mem *TensorMem) int32
+	rknnSetIOMem       func(ctx Context, mem *TensorMem, attr *TensorAttr) int32
 )
 
 func getRKNNLibPath() string {
@@ -153,20 +150,17 @@ func LoadLibrary() error {
 		purego.RegisterLibFunc(&rknnCreateMem, lib, "rknn_create_mem")
 		purego.RegisterLibFunc(&rknnDestroyMem, lib, "rknn_destroy_mem")
 		purego.RegisterLibFunc(&rknnSetIOMem, lib, "rknn_set_io_mem")
-		// This symbol is only required by dynamic-shape models. Keep it optional
-		// so older RKNN runtimes can still load for non-dynamic models.
+		// Optional symbol for dynamic-shape models (such as BGE-M3).
 		rknnSetInputShapesSym, _ = purego.Dlsym(lib, "rknn_set_input_shapes")
 	})
 	return libErr
 }
 
-func callRKNNOutputsGet(handle Context, nOutputs uint32, out *Output) int32 {
-	return rknnOutputsGet(handle, nOutputs, out, nil)
-}
-
-func callRKNNOutputsRelease(handle Context, nOutputs uint32, out *Output) int32 {
-	return rknnOutputsRelease(handle, nOutputs, out)
-}
+var (
+	rknnSetInputShapesSym uintptr
+	rknnSetInputShapesFn  func(ctx Context, nInputs uint32, attrs *TensorAttr) int32
+	rknnSetInputShapesMu  sync.Mutex
+)
 
 func setInputShapes(ctx Context, attrs []TensorAttr) error {
 	if len(attrs) == 0 {

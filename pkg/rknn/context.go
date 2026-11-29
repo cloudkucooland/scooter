@@ -24,7 +24,6 @@ func (c *RKNNContext) Init(modelPath string) error {
 		}
 		modelPath = abs
 	}
-
 	modelPtr, modelSlice := stringToBytePtr(modelPath)
 	defer runtime.KeepAlive(modelSlice)
 
@@ -60,21 +59,21 @@ func (c *RKNNContext) QueryIO() (inputs []TensorAttr, outputs []TensorAttr, err 
 
 	inputs = make([]TensorAttr, ioNum.NInput)
 	for i := uint32(0); i < ioNum.NInput; i++ {
+		inputs[i].Index = i
 		if ret := rknnQuery(c.handle, RKNN_QUERY_INPUT_ATTR, unsafe.Pointer(&inputs[i]), uint32(unsafe.Sizeof(inputs[i]))); ret != 0 {
 			return nil, nil, fmt.Errorf("rknn_query INPUT_ATTR[%d] failed: %d", i, ret)
 		}
-		// The output struct is populated by the runtime, so restore the
-		// positional index used by rknn_inputs_set after querying it.
+		// RKNN may overwrite Index; restore positional index for inputs_set.
 		inputs[i].Index = i
 	}
 
 	outputs = make([]TensorAttr, ioNum.NOutput)
 	for i := uint32(0); i < ioNum.NOutput; i++ {
+		outputs[i].Index = i
 		if ret := rknnQuery(c.handle, RKNN_QUERY_OUTPUT_ATTR, unsafe.Pointer(&outputs[i]), uint32(unsafe.Sizeof(outputs[i]))); ret != 0 {
 			return nil, nil, fmt.Errorf("rknn_query OUTPUT_ATTR[%d] failed: %d", i, ret)
 		}
-		// RKNN may overwrite Index with an invalid tensor id (for example
-		// 127); output APIs address outputs by their array position.
+		// RKNN may overwrite Index (e.g., 127); outputs are addressed by position.
 		outputs[i].Index = i
 	}
 	return inputs, outputs, nil
@@ -159,6 +158,7 @@ func (c *RKNNContext) queryIOUnlocked() (inputs []TensorAttr, outputs []TensorAt
 
 	inputs = make([]TensorAttr, ioNum.NInput)
 	for i := uint32(0); i < ioNum.NInput; i++ {
+		inputs[i].Index = i
 		if ret := rknnQuery(c.handle, RKNN_QUERY_INPUT_ATTR, unsafe.Pointer(&inputs[i]), uint32(unsafe.Sizeof(inputs[i]))); ret != 0 {
 			return nil, nil, fmt.Errorf("rknn_query INPUT_ATTR[%d] failed: %d", i, ret)
 		}
@@ -167,6 +167,7 @@ func (c *RKNNContext) queryIOUnlocked() (inputs []TensorAttr, outputs []TensorAt
 
 	outputs = make([]TensorAttr, ioNum.NOutput)
 	for i := uint32(0); i < ioNum.NOutput; i++ {
+		outputs[i].Index = i
 		if ret := rknnQuery(c.handle, RKNN_QUERY_OUTPUT_ATTR, unsafe.Pointer(&outputs[i]), uint32(unsafe.Sizeof(outputs[i]))); ret != 0 {
 			return nil, nil, fmt.Errorf("rknn_query OUTPUT_ATTR[%d] failed: %d", i, ret)
 		}

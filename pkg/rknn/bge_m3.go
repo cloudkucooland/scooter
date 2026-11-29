@@ -49,13 +49,16 @@ func NewBGEEmbedder(modelDir string) (*BGEEmbedder, error) {
 	if modelDir == "" {
 		modelDir = strings.TrimSpace(os.Getenv("SCOOTER_BGE_M3_MODEL_DIR"))
 	}
-	if modelDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("resolve home directory for BGE-M3 model: %w", err)
+	if modelDir == "" && GetConfigRKNNModelsDir != nil {
+		if cfgModelsDir := strings.TrimSpace(GetConfigRKNNModelsDir()); cfgModelsDir != "" {
+			if _, err := os.Stat(filepath.Join(cfgModelsDir, bgeModelFilename)); err == nil {
+				modelDir = cfgModelsDir
+			} else {
+				modelDir = filepath.Join(cfgModelsDir, BGEModelName)
+			}
 		}
-		modelDir = filepath.Join(home, "rknn-models", "bge-m3-rknn2-rk3588")
 	}
+
 	if strings.EqualFold(filepath.Ext(modelDir), ".rknn") {
 		modelDir = filepath.Dir(modelDir)
 	}
