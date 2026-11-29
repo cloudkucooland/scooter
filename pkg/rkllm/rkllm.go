@@ -29,6 +29,7 @@ var (
 	GetCacheFile          = func() (string, error) { return os.UserCacheDir() }
 	BuildSystemPrompt     = func() string { return "" }
 	IsCacheEnabled        = func() bool { return os.Getenv("RKLLM_CACHE_ENABLED") != "false" }
+	GetConfigRKLLMModelsDir func() string
 )
 
 type Message = types.Message
@@ -172,13 +173,17 @@ func getRKLLMLibPath() string {
 	if path := os.Getenv("RKLLM_LIB"); path != "" {
 		return path
 	}
-	return "librkllmrt.so"
+	return "/usr/lib/librkllmrt.so"
 }
 
 func getRKLLMModelsDir() string {
 	if dir := os.Getenv("RKLLM_MODELS_DIR"); dir != "" {
 		return dir
 	}
+	if cfgModelsDir := strings.TrimSpace(GetConfigRKLLMModelsDir()); cfgModelsDir != "" {
+		return cfgModelsDir
+	}
+
 	if homeDir, err := os.UserHomeDir(); err == nil {
 		return filepath.Join(homeDir, "rkllm-models")
 	}
