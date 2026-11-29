@@ -48,9 +48,7 @@ func ListRKNNVisionModels() []string {
 	// 2. Known standard paths
 	if homeDir, err := os.UserHomeDir(); err == nil {
 		knownDemos := []string{
-			filepath.Join(homeDir, "3588-stuff", "rknn-toolkit2", "rknpu2", "examples", "rknn_mobilenet_demo", "model", "RK3588", "mobilenet_v1.rknn"),
-			filepath.Join(homeDir, "3588-stuff", "rknn-toolkit2", "rknn-toolkit-lite2", "examples", "resnet18", "resnet18_for_rk3588.rknn"),
-			filepath.Join(homeDir, "3588-stuff", "rknn-toolkit2", "rknpu2", "examples", "rknn_yolov5_demo", "model", "RK3588", "yolov5s-640-640.rknn"),
+			filepath.Join(homeDir, "rknn-models", "yolov5s-640-640.rknn"),
 		}
 		for _, kd := range knownDemos {
 			addModel(kd)
@@ -71,8 +69,7 @@ func ListRKNNVisionModels() []string {
 	}
 	if homeDir, err := os.UserHomeDir(); err == nil {
 		roots = append(roots,
-			filepath.Join(homeDir, "3588-stuff", "rknn-models"),
-			filepath.Join(homeDir, "3588-stuff"),
+			filepath.Join(homeDir, "rknn-models"),
 		)
 	}
 	roots = append(roots, "rknn-models", "models", ".")

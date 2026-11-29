@@ -751,6 +751,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 			m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "Error opening knowledge db: " + err.Error()})
 		} else {
 			defer kdb.Close()
+			// do we need to close the embedder?
 			embedder, embedderErr := getKnowledgeEmbedder()
 			if embedderErr != nil {
 				m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "Knowledge search embedder error: " + embedderErr.Error()})
@@ -849,7 +850,10 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	if k, err := knowledge.Open(); err == nil {
 		kdb = k
 		defer kdb.Close()
-		embedder, _ = getKnowledgeEmbedder()
+		/* embedder, err = getKnowledgeEmbedder()
+		if err != nil {
+			logDebug("Unable to load embedder: %s", err.Error())
+		} */
 	}
 	turnMessages := buildTurnMessages(ctx, kdb, embedder, m.chatHistory[:len(m.chatHistory)-1], input, RAGTurnOptions{
 		Collection: m.activeCollection,

@@ -98,8 +98,7 @@ func ListRKNNModels() []string {
 
 	if homeDir, err := os.UserHomeDir(); err == nil {
 		roots = append(roots,
-			filepath.Join(homeDir, "3588-stuff", "rknn-models"),
-			filepath.Join(homeDir, "3588-stuff"),
+			filepath.Join(homeDir, "rknn-models"),
 		)
 	}
 	roots = append(roots,

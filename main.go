@@ -581,7 +581,10 @@ func runDirectKnowledgeSearch(query, collection string) error {
 	}
 	defer kdb.Close()
 
-	embedder, _ := getKnowledgeEmbedder()
+	embedder, err := getKnowledgeEmbedder()
+	if err != nil {
+		return fmt.Errorf("initialize knowledge embedder: %w", err)
+	}
 
 	results, err := kdb.SearchWithEmbedder(context.Background(), query, collection, 5, embedder)
 	if err != nil {

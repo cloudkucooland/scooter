@@ -43,9 +43,7 @@ type BGEEmbedder struct {
 	closed                bool
 }
 
-// NewBGEEmbedder loads Firefly's bge-m3_dynamic.rknn and tokenizer.json from
-// modelDir. Empty modelDir uses SCOOTER_BGE_M3_MODEL_DIR, then
-// ~/3588-stuff/rknn-models/bge-m3-rknn2-rk3588.
+// NewBGEEmbedder loads Firefly's bge-m3_dynamic.rknn and tokenizer.json from modelDir.
 func NewBGEEmbedder(modelDir string) (*BGEEmbedder, error) {
 	modelDir = strings.TrimSpace(modelDir)
 	if modelDir == "" {
@@ -56,7 +54,7 @@ func NewBGEEmbedder(modelDir string) (*BGEEmbedder, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolve home directory for BGE-M3 model: %w", err)
 		}
-		modelDir = filepath.Join(home, "3588-stuff", "rknn-models", "bge-m3-rknn2-rk3588")
+		modelDir = filepath.Join(home, "rknn-models", "bge-m3-rknn2-rk3588")
 	}
 	if strings.EqualFold(filepath.Ext(modelDir), ".rknn") {
 		modelDir = filepath.Dir(modelDir)
