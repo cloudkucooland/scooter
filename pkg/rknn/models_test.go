@@ -111,3 +111,16 @@ func TestListAndGetRKNNModels(t *testing.T) {
 		t.Errorf("CheckRKNNStatus(m2) = %s, expected SDXL and text_encoder_2", statusM2)
 	}
 }
+
+func TestCheckRKNNVisionStatus(t *testing.T) {
+	tmp := t.TempDir()
+	modelFile := filepath.Join(tmp, "mobilenet_v1.rknn")
+	if err := os.WriteFile(modelFile, []byte("dummy vision model"), 0644); err != nil {
+		t.Fatalf("write dummy model: %v", err)
+	}
+
+	status := CheckRKNNVisionStatus(modelFile)
+	if !strings.Contains(status, "RKNN vision runtime") || !strings.Contains(status, "Model file valid") {
+		t.Errorf("CheckRKNNVisionStatus = %s, expected valid vision status", status)
+	}
+}

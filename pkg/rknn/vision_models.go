@@ -1,6 +1,7 @@
 package rknn
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -136,4 +137,14 @@ func GetRKNNVisionModelPath(modelName string) string {
 		return clean
 	}
 	return "mobilenet_v1.rknn"
+}
+
+// CheckRKNNVisionStatus inspects the active RKNN vision model file.
+func CheckRKNNVisionStatus(modelPath string) string {
+	resolved := GetRKNNVisionModelPath(modelPath)
+	status := "Model file valid"
+	if !IsValidVisionModelFile(resolved) {
+		status = "Model file invalid or missing"
+	}
+	return fmt.Sprintf("RKNN vision runtime (model: %s, status: %s)", resolved, status)
 }

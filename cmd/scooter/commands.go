@@ -48,7 +48,8 @@ func statusCmd(modelName string) tea.Cmd {
 	return func() tea.Msg {
 		llmStatus := rkllm.CheckRKLLMStatus(modelName)
 		rknnStatus := rknn.CheckRKNNStatus(getActiveRKNNModel())
-		return StatusMessage{Status: llmStatus + "\n" + rknnStatus}
+		visionStatus := rknn.CheckRKNNVisionStatus(getActiveRKNNVisionModel())
+		return StatusMessage{Status: llmStatus + "\n" + rknnStatus + "\n" + visionStatus}
 	}
 }
 
