@@ -255,9 +255,9 @@ func main() {
 				Usage:   "RKLLM model path or name",
 			},
 			&cli.StringFlag{
-				Name:    "rknn-model",
-				Aliases: []string{"rknn"},
-				Usage:   "RKNN model path or directory",
+				Name:    "imagegen-model",
+				Aliases: []string{"imgen"},
+				Usage:   "RKNN image generation model path or directory",
 			},
 			&cli.StringFlag{
 				Name:    "vision-model",
@@ -340,7 +340,7 @@ func main() {
 				return err
 			}
 
-			rknnModel := cmd.String("rknn-model")
+			rknnModel := cmd.String("imagegenmodel")
 			if rknnModel != "" {
 				setActiveRKNNModel(rknnModel)
 			}

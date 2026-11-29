@@ -37,27 +37,6 @@ func summarizeCmd(modelName string, messages, retained []Message, generation uin
 	}
 }
 
-func listModelsCmd() tea.Cmd {
-	return func() tea.Msg {
-		models := rkllm.ListRKLLMModels()
-		return ModelsMessage{Models: models}
-	}
-}
-
-func listRKNNModelsCmd() tea.Cmd {
-	return func() tea.Msg {
-		models := rknn.ListRKNNModels()
-		return RKNNModelsMessage{Models: models}
-	}
-}
-
-func listRKNNVisionModelsCmd() tea.Cmd {
-	return func() tea.Msg {
-		models := rknn.ListRKNNVisionModels()
-		return RKNNVisionModelsMessage{Models: models}
-	}
-}
-
 func listToolsetsCmd() tea.Cmd {
 	return func() tea.Msg {
 		toolsets := listToolsetsNames()

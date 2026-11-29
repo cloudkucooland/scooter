@@ -196,27 +196,6 @@ func planCompression(history []Message, force bool) (source, retained []Message)
 	return source, retained
 }
 
-func renderMessages(messages []Message) string {
-	var sb strings.Builder
-	for _, msg := range messages {
-		sb.WriteString("[")
-		sb.WriteString(msg.Role)
-		if msg.Role == "tool" && msg.ToolName != "" {
-			sb.WriteString(" result from ")
-			sb.WriteString(msg.ToolName)
-		}
-		sb.WriteString("] ")
-		sb.WriteString(msg.Content)
-		sb.WriteString("\n")
-		for _, call := range msg.ToolCalls {
-			sb.WriteString("[assistant tool call] ")
-			sb.WriteString(toolCallSummaryText(call))
-			sb.WriteString("\n")
-		}
-	}
-	return sb.String()
-}
-
 func truncateToTokenBudget(text string, budget int) string {
 	if budget <= 0 {
 		return "[content omitted for context budget]"

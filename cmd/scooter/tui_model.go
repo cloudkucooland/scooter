@@ -45,9 +45,6 @@ type model struct {
 	streamRenderPending bool
 	isProcessingTool    bool
 	isGeneratingImage   bool
-	isDescribingImage   bool
-	imageCancel         context.CancelFunc
-	imageChan           chan ImageProgressMessage
 	imageProgressText   string
 	toolRounds          int
 	toolCallCount       int

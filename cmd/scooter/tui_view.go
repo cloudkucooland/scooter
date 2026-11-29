@@ -72,11 +72,8 @@ var availableCommands = []struct {
 	desc string
 }{
 	{"/help", "Show help message"},
-	{"/models", "List available RKLLM models"},
 	{"/model", "Switch active RKLLM model"},
-	{"/rknnmodels", "List available RKNN models"},
-	{"/rknnmodel", "Switch active RKNN model"},
-	{"/visionmodels", "List available vision models"},
+	{"/imagegenmodel", "Switch active image generate model"},
 	{"/visionmodel", "Switch active vision model"},
 	{"/toolsets", "List available toolsets"},
 	{"/toolset", "Switch active toolset (dev, web, image, all)"},
@@ -102,30 +99,6 @@ func (m model) renderAutocompletePopup() string {
 	}
 
 	lowerVal := strings.ToLower(val)
-
-	if strings.HasPrefix(lowerVal, "/models") {
-		var matches []struct{ cmd, desc string }
-		for _, c := range availableCommands {
-			if strings.HasPrefix(strings.ToLower(c.cmd), lowerVal) {
-				matches = append(matches, c)
-			}
-		}
-		if len(matches) == 0 {
-			return ""
-		}
-		var popupLines []string
-		popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render(" ── Suggestions ── "))
-		for _, match := range matches {
-			line := fmt.Sprintf(" %-10s - %s ", match.cmd, match.desc)
-			popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(line))
-		}
-		popupBoxStyle := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("63")).
-			Background(lipgloss.Color("235")).
-			Padding(0, 1)
-		return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
-	}
 
 	if strings.HasPrefix(lowerVal, "/model") {
 		query := ""
@@ -167,41 +140,12 @@ func (m model) renderAutocompletePopup() string {
 		return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
 	}
 
-	if strings.HasPrefix(lowerVal, "/rknnmodels") || strings.HasPrefix(lowerVal, "/rknn-models") {
-		var matches []struct{ cmd, desc string }
-		for _, c := range availableCommands {
-			if strings.HasPrefix(strings.ToLower(c.cmd), lowerVal) {
-				matches = append(matches, c)
-			}
-		}
-		if len(matches) == 0 {
-			return ""
-		}
-		var popupLines []string
-		popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render(" ── Suggestions ── "))
-		for _, match := range matches {
-			line := fmt.Sprintf(" %-12s - %s ", match.cmd, match.desc)
-			popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(line))
-		}
-		popupBoxStyle := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("63")).
-			Background(lipgloss.Color("235")).
-			Padding(0, 1)
-		return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
-	}
-
-	if (strings.HasPrefix(lowerVal, "/rknnmodel") || strings.HasPrefix(lowerVal, "/rknn-model")) &&
-		!strings.HasPrefix(lowerVal, "/rknnmodels") && !strings.HasPrefix(lowerVal, "/rknn-models") {
+	if strings.HasPrefix(lowerVal, "/imagegenmodel") {
 		query := ""
-		if strings.HasPrefix(lowerVal, "/rknnmodel ") {
-			query = strings.TrimSpace(val[len("/rknnmodel "):])
-		} else if strings.HasPrefix(lowerVal, "/rknn-model ") {
-			query = strings.TrimSpace(val[len("/rknn-model "):])
-		} else if strings.HasPrefix(lowerVal, "/rknn-model") && len(val) > len("/rknn-model") {
-			query = strings.TrimSpace(val[len("/rknn-model"):])
-		} else if len(val) > len("/rknnmodel") {
-			query = strings.TrimSpace(val[len("/rknnmodel"):])
+		if strings.HasPrefix(lowerVal, "/imagegenmodel ") {
+			query = strings.TrimSpace(val[len("/imagegenmodel "):])
+		} else if len(val) > len("/imagegenmodel") {
+			query = strings.TrimSpace(val[len("/imagegenmodel"):])
 		}
 
 		models := rknn.ListRKNNModels()
@@ -236,30 +180,6 @@ func (m model) renderAutocompletePopup() string {
 			Background(lipgloss.Color("235")).
 			Padding(0, 1)
 
-		return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
-	}
-
-	if strings.HasPrefix(lowerVal, "/visionmodels") {
-		var matches []struct{ cmd, desc string }
-		for _, c := range availableCommands {
-			if strings.HasPrefix(strings.ToLower(c.cmd), lowerVal) {
-				matches = append(matches, c)
-			}
-		}
-		if len(matches) == 0 {
-			return ""
-		}
-		var popupLines []string
-		popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render(" ── Suggestions ── "))
-		for _, match := range matches {
-			line := fmt.Sprintf(" %-14s - %s ", match.cmd, match.desc)
-			popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(line))
-		}
-		popupBoxStyle := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("63")).
-			Background(lipgloss.Color("235")).
-			Padding(0, 1)
 		return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
 	}
 

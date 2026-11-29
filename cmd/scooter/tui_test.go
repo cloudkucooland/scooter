@@ -292,21 +292,14 @@ func TestParseImagineRejectsInvalidOptions(t *testing.T) {
 }
 
 func TestRKNNCommandsInAvailableCommands(t *testing.T) {
-	foundModels := false
 	foundModel := false
 	for _, c := range availableCommands {
-		if c.cmd == "/rknnmodels" {
-			foundModels = true
-		}
-		if c.cmd == "/rknnmodel" {
+		if c.cmd == "/imagegenmodel" {
 			foundModel = true
 		}
 	}
-	if !foundModels {
-		t.Errorf("expected /rknnmodels in availableCommands")
-	}
 	if !foundModel {
-		t.Errorf("expected /rknnmodel in availableCommands")
+		t.Errorf("expected /imagegenmodel in availableCommands")
 	}
 }
 
@@ -330,7 +323,7 @@ func TestRKNNModelSwitchCommand(t *testing.T) {
 		currentBuffer: &strings.Builder{},
 	}
 
-	cmd := m.handleCommand("/rknnmodel " + modelPath)
+	cmd := m.handleCommand("/imagegenmodel " + modelPath)
 	if cmd != nil {
 		t.Errorf("expected nil cmd for switching model, got %v", cmd)
 	}
@@ -347,12 +340,6 @@ func TestRKNNModelSwitchCommand(t *testing.T) {
 	if !strings.Contains(lastMsg.Content, "Switched RKNN model to "+modelPath) {
 		t.Errorf("unexpected system message content: %q", lastMsg.Content)
 	}
-
-	// Test /rknnmodels command returns a tea.Cmd
-	cmdModels := m.handleCommand("/rknnmodels")
-	if cmdModels == nil {
-		t.Errorf("expected non-nil cmd for /rknnmodels")
-	}
 }
 
 func TestRKNNModelAutocomplete(t *testing.T) {
@@ -361,7 +348,7 @@ func TestRKNNModelAutocomplete(t *testing.T) {
 		viewport: viewport.New(80, 24),
 	}
 
-	m.textarea.SetValue("/rknnmodel")
+	m.textarea.SetValue("/imagegenmodel")
 	popup := m.renderAutocompletePopup()
 	if !strings.Contains(popup, "RKNN Models") {
 		t.Errorf("expected popup to contain 'RKNN Models', got %q", popup)
@@ -369,18 +356,11 @@ func TestRKNNModelAutocomplete(t *testing.T) {
 }
 
 func TestVisionModelCommandsInAvailableCommands(t *testing.T) {
-	foundModels := false
 	foundModel := false
 	for _, c := range availableCommands {
-		if c.cmd == "/visionmodels" {
-			foundModels = true
-		}
 		if c.cmd == "/visionmodel" {
 			foundModel = true
 		}
-	}
-	if !foundModels {
-		t.Errorf("expected /visionmodels in availableCommands")
 	}
 	if !foundModel {
 		t.Errorf("expected /visionmodel in availableCommands")
@@ -430,19 +410,6 @@ func TestVisionModelBareCommandListsModels(t *testing.T) {
 	cmd := m.handleCommand("/visionmodel")
 	if cmd == nil {
 		t.Errorf("expected non-nil cmd for /visionmodel (bare), should list vision models")
-	}
-}
-
-func TestVisionModelsCommandListsModels(t *testing.T) {
-	m := model{
-		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
-		currentBuffer: &strings.Builder{},
-	}
-
-	cmd := m.handleCommand("/visionmodels")
-	if cmd == nil {
-		t.Errorf("expected non-nil cmd for /visionmodels")
 	}
 }
 

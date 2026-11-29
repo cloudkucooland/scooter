@@ -108,7 +108,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyTab:
 			val := m.textarea.Value()
 			lowerVal := strings.ToLower(strings.TrimSpace(val))
-			if strings.HasPrefix(lowerVal, "/model") && !strings.HasPrefix(lowerVal, "/models") {
+			if strings.HasPrefix(lowerVal, "/model") {
 				query := ""
 				if strings.HasPrefix(lowerVal, "/model ") {
 					query = strings.TrimSpace(val[len("/model "):])
@@ -124,15 +124,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 				}
-			} else if (strings.HasPrefix(lowerVal, "/rknnmodel") || strings.HasPrefix(lowerVal, "/rknn-model")) &&
-				!strings.HasPrefix(lowerVal, "/rknnmodels") && !strings.HasPrefix(lowerVal, "/rknn-models") {
+			} else if strings.HasPrefix(lowerVal, "/imagegenmodel") {
 				query := ""
-				prefix := "/rknnmodel "
-				if strings.HasPrefix(lowerVal, "/rknn-model ") {
-					prefix = "/rknn-model "
-					query = strings.TrimSpace(val[len("/rknn-model "):])
-				} else if strings.HasPrefix(lowerVal, "/rknnmodel ") {
-					query = strings.TrimSpace(val[len("/rknnmodel "):])
+				prefix := "/imagegenmodel "
+				if strings.HasPrefix(lowerVal, prefix) {
+					query = strings.TrimSpace(val[len(prefix):])
 				}
 				models := rknn.ListRKNNModels()
 				for _, mdl := range models {
@@ -503,18 +499,6 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		return nil
 	}
 
-	if strings.HasPrefix(input, "/models") {
-		return listModelsCmd()
-	}
-
-	if strings.HasPrefix(input, "/rknnmodels") || strings.HasPrefix(input, "/rknn-models") {
-		return listRKNNModelsCmd()
-	}
-
-	if strings.HasPrefix(input, "/visionmodels") {
-		return listRKNNVisionModelsCmd()
-	}
-
 	if strings.HasPrefix(input, "/toolsets") {
 		return listToolsetsCmd()
 	}
@@ -538,12 +522,8 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		return nil
 	}
 
-	if strings.HasPrefix(input, "/rknnmodel ") || strings.HasPrefix(input, "/rknn-model ") {
-		prefix := "/rknnmodel "
-		if strings.HasPrefix(input, "/rknn-model ") {
-			prefix = "/rknn-model "
-		}
-		newModel := strings.TrimSpace(strings.TrimPrefix(input, prefix))
+	if strings.HasPrefix(input, "/imagegenmodel ") {
+		newModel := strings.TrimSpace(strings.TrimPrefix(input, "/imagegenmodel "))
 		resolved := rknn.GetRKNNModelPath(newModel)
 		m.rknnModel = resolved
 		setActiveRKNNModel(resolved)
@@ -553,10 +533,6 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		})
 		m.refreshViewport()
 		return nil
-	}
-
-	if input == "/rknnmodel" || input == "/rknn-model" {
-		return listRKNNModelsCmd()
 	}
 
 	if strings.HasPrefix(input, "/visionmodel ") {
@@ -570,10 +546,6 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		})
 		m.refreshViewport()
 		return nil
-	}
-
-	if input == "/visionmodel" {
-		return listRKNNVisionModelsCmd()
 	}
 
 	if strings.HasPrefix(input, "/toolset ") {
