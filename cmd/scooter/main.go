@@ -342,12 +342,12 @@ func main() {
 
 			rknnModel := cmd.String("imagegenmodel")
 			if rknnModel != "" {
-				setActiveRKNNModel(rknnModel)
+				// XXX setActiveRKNNModel(rknnModel)
 			}
 
 			visionModel := cmd.String("vision-model")
 			if visionModel != "" {
-				setActiveRKNNVisionModel(visionModel)
+				// XXX setActiveRKNNVisionModel(visionModel)
 			}
 
 			ingestPath := cmd.String("ingest")
@@ -381,7 +381,7 @@ func main() {
 			describeImagePath := cmd.String("describe")
 			if describeImagePath != "" {
 				visionModel := cmd.String("vision-model")
-				summary, elapsed, err := describeImageFile(describeImagePath, visionModel)
+				summary, elapsed, err := describeImageFile(context.Background(), describeImagePath, visionModel)
 				if err != nil {
 					return err
 				}
@@ -392,12 +392,15 @@ func main() {
 			imaginePrompt := cmd.String("imagine")
 			if imaginePrompt != "" {
 				summary, elapsed, err := generateImageFile(
+					context.Background(),
+					config.GetConfiguredRKNNModel(),
 					imaginePrompt,
 					cmd.String("negative"),
 					cmd.String("output"),
 					int(cmd.Int("steps")),
 					int64(cmd.Int("seed")),
 					float32(cmd.Float64("guidance")),
+					nil,
 				)
 				if err != nil {
 					return err

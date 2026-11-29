@@ -44,18 +44,18 @@ func listToolsetsCmd() tea.Cmd {
 	}
 }
 
-func statusCmd(modelName string) tea.Cmd {
+func statusCmd(modelName, imagegenmodel, visionmodel string) tea.Cmd {
 	return func() tea.Msg {
 		llmStatus := rkllm.CheckRKLLMStatus(modelName)
-		rknnStatus := rknn.CheckRKNNStatus(getActiveRKNNModel())
-		visionStatus := rknn.CheckRKNNVisionStatus(getActiveRKNNVisionModel())
+		rknnStatus := rknn.CheckRKNNStatus(imagegenmodel)
+		visionStatus := rknn.CheckRKNNVisionStatus(visionmodel)
 		return StatusMessage{Status: llmStatus + "\n" + rknnStatus + "\n" + visionStatus}
 	}
 }
 
-func imagineCmd(prompt, negativePrompt, outputPath string, steps int, seed int64, guidanceScale float32) tea.Cmd {
+func imagineCmd(prompt, negativePrompt, outputPath, modelDir string, steps int, seed int64, guidanceScale float32) tea.Cmd {
 	return func() tea.Msg {
-		summary, elapsed, err := generateImageFile(prompt, negativePrompt, outputPath, steps, seed, guidanceScale)
+		summary, elapsed, err := generateImageFile(context.Background(), modelDir, prompt, negativePrompt, outputPath, steps, seed, guidanceScale, nil)
 		return ImageGeneratedMessage{
 			Summary:  summary,
 			Duration: elapsed,
@@ -66,7 +66,7 @@ func imagineCmd(prompt, negativePrompt, outputPath string, steps int, seed int64
 
 func describeImageCmd(imagePath, modelName string) tea.Cmd {
 	return func() tea.Msg {
-		summary, elapsed, err := describeImageFile(imagePath, modelName)
+		summary, elapsed, err := describeImageFile(context.Background(), imagePath, modelName)
 		return ImageDescribedMessage{
 			Summary:  summary,
 			Duration: elapsed,

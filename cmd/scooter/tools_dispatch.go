@@ -632,7 +632,7 @@ func dispatchToolCall(name string, rawArgs json.RawMessage) string {
 		if strings.TrimSpace(args.Prompt) == "" {
 			return "System Error: prompt is required"
 		}
-		summary, elapsed, err := generateImageFileForModel(args.Model, args.Prompt, "", args.OutputPath, int(args.Steps), args.Seed, float32(args.GuidanceScale))
+		summary, elapsed, err := generateImageFile(context.Background(), args.Model, args.Prompt, "", args.OutputPath, int(args.Steps), args.Seed, float32(args.GuidanceScale), nil)
 		if err != nil {
 			return fmt.Sprintf("Image Generation Error: %v", err)
 		}
@@ -646,7 +646,7 @@ func dispatchToolCall(name string, rawArgs json.RawMessage) string {
 		if strings.TrimSpace(args.ImagePath) == "" {
 			return "System Error: image_path is required"
 		}
-		summary, elapsed, err := describeImageFile(args.ImagePath, args.Model)
+		summary, elapsed, err := describeImageFile(context.Background(), args.ImagePath, args.Model)
 		if err != nil {
 			return fmt.Sprintf("Image Description Error: %v", err)
 		}

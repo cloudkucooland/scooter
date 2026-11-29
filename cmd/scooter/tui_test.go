@@ -330,9 +330,6 @@ func TestRKNNModelSwitchCommand(t *testing.T) {
 	if m.rknnModel != modelPath {
 		t.Errorf("expected m.rknnModel %q, got %q", modelPath, m.rknnModel)
 	}
-	if getActiveRKNNModel() != m.rknnModel {
-		t.Errorf("expected active RKNN model %q, got %q", m.rknnModel, getActiveRKNNModel())
-	}
 	if len(m.chatHistory) == 0 {
 		t.Fatalf("expected system message in chatHistory after switching model")
 	}

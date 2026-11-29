@@ -504,7 +504,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	}
 
 	if strings.HasPrefix(input, "/status") {
-		return statusCmd(m.modelName)
+		return statusCmd(m.modelName, m.rknnModel, m.visionModel)
 	}
 
 	if strings.HasPrefix(input, "/model ") {
@@ -526,7 +526,6 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		newModel := strings.TrimSpace(strings.TrimPrefix(input, "/imagegenmodel "))
 		resolved := rknn.GetRKNNModelPath(newModel)
 		m.rknnModel = resolved
-		setActiveRKNNModel(resolved)
 		m.chatHistory = append(m.chatHistory, Message{
 			Role:    "system",
 			Content: fmt.Sprintf("Switched RKNN model to %s", resolved),
@@ -539,7 +538,6 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		newModel := strings.TrimSpace(strings.TrimPrefix(input, "/visionmodel "))
 		resolved := rknn.GetRKNNVisionModelPath(newModel)
 		m.visionModel = resolved
-		setActiveRKNNVisionModel(resolved)
 		m.chatHistory = append(m.chatHistory, Message{
 			Role:    "system",
 			Content: fmt.Sprintf("Switched vision model to %s", resolved),
@@ -772,7 +770,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		m.saveMessage(userMsg)
 		m.isGeneratingImage = true
 		m.refreshViewport()
-		return describeImageCmd(imagePath, "")
+		return describeImageCmd(imagePath, m.activeRKNNVisionModel)
 	}
 
 	if strings.HasPrefix(input, "/imagine") || strings.HasPrefix(input, "/image ") || input == "/image" {
@@ -799,7 +797,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		m.saveMessage(userMsg)
 		m.isGeneratingImage = true
 		m.refreshViewport()
-		return imagineCmd(prompt, negativePrompt, outPath, steps, seed, guidanceScale)
+		return imagineCmd(prompt, negativePrompt, outPath, m.rknnModel, steps, seed, guidanceScale)
 	}
 
 	userMsg := Message{Role: "user", Content: input}

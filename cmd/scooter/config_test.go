@@ -34,7 +34,7 @@ func TestConfigCustomFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	configFile := filepath.Join(tmpDir, "config.json")
 
-	customCfg := Config{
+	customCfg := config.Config{
 		DefaultContextTokens: 8192,
 		DefaultModel:         "deepseek-8k",
 		MaxGrepFileSize:      1024,

@@ -12,11 +12,7 @@ import (
 	"codeberg.org/indievisible/scooter/pkg/rknn"
 )
 
-func describeImageFile(imagePath, modelName string) (string, time.Duration, error) {
-	return describeImageFileWithContext(context.Background(), imagePath, modelName)
-}
-
-func describeImageFileWithContext(ctx context.Context, imagePath, modelName string) (string, time.Duration, error) {
+func describeImageFile(ctx context.Context, imagePath, modelName string) (string, time.Duration, error) {
 	cleanPath := strings.TrimSpace(imagePath)
 	if cleanPath == "" {
 		return "", 0, fmt.Errorf("image_path is required")
@@ -41,9 +37,6 @@ func describeImageFileWithContext(ctx context.Context, imagePath, modelName stri
 	start := time.Now()
 
 	resolvedModel := strings.TrimSpace(modelName)
-	if resolvedModel == "" {
-		resolvedModel = getActiveRKNNVisionModel()
-	}
 
 	pipe, err := rknn.LoadVisionPipeline(resolvedModel)
 	if err != nil {

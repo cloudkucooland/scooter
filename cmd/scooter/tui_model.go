@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -27,30 +28,32 @@ var (
 )
 
 type model struct {
-	viewport            viewport.Model
-	textarea            textarea.Model
-	modelName           string
-	rknnModel           string
-	visionModel         string
-	contextLen          int
-	chatHistory         []Message
-	isStreaming         bool
-	streamCancel        context.CancelFunc
-	currentBuffer       *strings.Builder
-	streamChan          chan StreamMessage
-	pendingTools        []ToolCall
-	confirmingTool      *ToolCall
-	markdownWidth       int
-	markdownCache       map[string]string
-	streamRenderPending bool
-	isProcessingTool    bool
-	isGeneratingImage   bool
-	imageProgressText   string
-	toolRounds          int
-	toolCallCount       int
-	seenToolCalls       map[string]bool
-	historyGeneration   uint64
-	activeCollection    string
+	viewport              viewport.Model
+	textarea              textarea.Model
+	modelName             string
+	rknnModel             string
+	visionModel           string
+	contextLen            int
+	chatHistory           []Message
+	isStreaming           bool
+	streamCancel          context.CancelFunc
+	currentBuffer         *strings.Builder
+	streamChan            chan StreamMessage
+	pendingTools          []ToolCall
+	confirmingTool        *ToolCall
+	markdownWidth         int
+	markdownCache         map[string]string
+	streamRenderPending   bool
+	isProcessingTool      bool
+	isGeneratingImage     bool
+	imageProgressText     string
+	toolRounds            int
+	toolCallCount         int
+	seenToolCalls         map[string]bool
+	historyGeneration     uint64
+	activeCollection      string
+	activeRKNNModel       string
+	activeRKNNVisionModel string
 }
 
 const streamRenderInterval = 75 * time.Millisecond
@@ -106,8 +109,8 @@ func initialModel() model {
 		textarea:      ta,
 		viewport:      vp,
 		modelName:     modelName,
-		rknnModel:     getActiveRKNNModelPath(),
-		visionModel:   getActiveRKNNVisionModel(),
+		rknnModel:     config.GetConfiguredRKNNModel(),
+		visionModel:   config.GetConfiguredRKNNVisionModel(),
 		contextLen:    initialCtx,
 		chatHistory:   chatHist,
 		currentBuffer: &strings.Builder{},
