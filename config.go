@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"codeberg.org/indievisible/scooter/pkg/rknn"
+	"codeberg.org/indievisible/scooter/pkg/rkllm"
 )
 
 type Config struct {
@@ -58,6 +59,10 @@ var (
 	cachedCfg     *Config
 	cachedPath    string
 	cachedModTime time.Time
+	activeRKNNModelMu sync.RWMutex
+	activeRKNNModel   string
+	activeRKNNVisionModelMu sync.RWMutex
+	activeRKNNVisionModel   string
 )
 
 func getConfigFilePath() (string, error) {
@@ -232,12 +237,10 @@ func init() {
 	rknn.GetConfigRKNNModelsDir = func() string {
 		return loadConfig().RKNNModelsDir
 	}
+	rkllm.GetConfigRKLLMModelsDir = func() string {
+		return loadConfig().RKLLMModelsDir
+	}
 }
-
-var (
-	activeRKNNModelMu sync.RWMutex
-	activeRKNNModel   string
-)
 
 func getActiveRKNNModel() string {
 	activeRKNNModelMu.RLock()
@@ -266,11 +269,6 @@ func setActiveRKNNModel(m string) {
 func getActiveRKNNModelPath() string {
 	return rknn.GetRKNNModelPath(getActiveRKNNModel())
 }
-
-var (
-	activeRKNNVisionModelMu sync.RWMutex
-	activeRKNNVisionModel   string
-)
 
 func getActiveRKNNVisionModel() string {
 	activeRKNNVisionModelMu.RLock()
