@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
+
+	"codeberg.org/indievisible/scooter/pkg/config"
 )
 
 type Task struct {
@@ -22,16 +23,7 @@ type TaskList struct {
 var taskMu sync.Mutex
 
 func GetTaskFilePath() string {
-	if custom := os.Getenv("SCOOTER_TASK_PATH"); custom != "" {
-		return custom
-	}
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		cacheDir = ".cache"
-	}
-	dir := filepath.Join(cacheDir, "scooter")
-	_ = os.MkdirAll(dir, 0755)
-	return filepath.Join(dir, "tasks.json")
+	return config.GetTaskPath()
 }
 
 func LoadTasks() ([]Task, error) {

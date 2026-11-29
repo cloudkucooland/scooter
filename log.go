@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codeberg.org/indievisible/scooter/pkg/config"
 )
 
 var (
@@ -16,16 +18,13 @@ var (
 )
 
 func initLoggerLocked() {
-	debugEnv := strings.TrimSpace(os.Getenv("SCOOTER_DEBUG"))
-	if debugEnv == "0" || strings.EqualFold(debugEnv, "false") || strings.EqualFold(debugEnv, "off") || strings.EqualFold(debugEnv, "no") {
+	if !config.GetDebugEnabled() {
 		logOff = true
 		return
 	}
 
-	logPath := strings.TrimSpace(os.Getenv("SCOOTER_LOG_FILE"))
-	if logPath == "" {
-		logPath = "/tmp/scooter.log"
-	} else if logPath == "/dev/null" || strings.EqualFold(logPath, "off") {
+	logPath := config.GetLogFilePath()
+	if logPath == "/dev/null" || strings.EqualFold(logPath, "off") {
 		logOff = true
 		return
 	}

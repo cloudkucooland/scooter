@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	_ "modernc.org/sqlite"
 )
 
@@ -64,16 +65,7 @@ type Embedder interface {
 }
 
 func GetDBPath() string {
-	if custom := os.Getenv("SCOOTER_DB_PATH"); custom != "" {
-		return custom
-	}
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		cacheDir = ".cache"
-	}
-	dir := filepath.Join(cacheDir, "scooter")
-	_ = os.MkdirAll(dir, 0755)
-	return filepath.Join(dir, "knowledge.sqlite")
+	return config.GetDBPath()
 }
 
 func Open() (*KnowledgeDB, error) {

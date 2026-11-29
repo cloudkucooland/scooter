@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/npu"
 	"codeberg.org/indievisible/scooter/pkg/parser"
 	"codeberg.org/indievisible/scooter/pkg/types"
@@ -24,12 +25,12 @@ import (
 )
 
 var (
-	GetActiveContextLimit = func() int { return 4096 }
-	GetActiveToolset      = func() string { return "all" }
-	GetCacheFile          = func() (string, error) { return os.UserCacheDir() }
-	BuildSystemPrompt     = func() string { return "" }
-	IsCacheEnabled        = func() bool { return os.Getenv("RKLLM_CACHE_ENABLED") != "false" }
-	GetConfigRKLLMModelsDir func() string
+	GetActiveContextLimit   = func() int { return 4096 }
+	GetActiveToolset        = func() string { return "all" }
+	GetCacheFile            = func() (string, error) { return os.UserCacheDir() }
+	BuildSystemPrompt       = func() string { return "" }
+	IsCacheEnabled          = func() bool { return config.GetRKLLMCacheEnabled() }
+	GetConfigRKLLMModelsDir = func() string { return config.GetRKLLMModelsDir() }
 )
 
 type Message = types.Message
@@ -170,35 +171,22 @@ func cStringToGo(ptr *byte) string {
 }
 
 func getRKLLMLibPath() string {
-	if path := os.Getenv("RKLLM_LIB"); path != "" {
-		return path
-	}
-	return "/usr/lib/librkllmrt.so"
+	return config.GetRKLLMLib()
 }
 
 func getRKLLMModelsDir() string {
-	if dir := os.Getenv("RKLLM_MODELS_DIR"); dir != "" {
-		return dir
-	}
-	if cfgModelsDir := strings.TrimSpace(GetConfigRKLLMModelsDir()); cfgModelsDir != "" {
-		return cfgModelsDir
-	}
-
-	if homeDir, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(homeDir, "rkllm-models")
-	}
-	return "rkllm-models"
+	return config.GetRKLLMModelsDir()
 }
 
 func GetDefaultModelName() string {
-	if env := os.Getenv("RKLLM_MODEL"); env != "" {
-		return GetRKLLMModelPath(env)
+	if m := config.GetRKLLMModel(); m != "" {
+		return GetRKLLMModelPath(m)
 	}
 	return GetRKLLMModelPath("qwen3-4b")
 }
 
 func GetRKLLMModelPath(modelName string) string {
-	if path := os.Getenv("RKLLM_MODEL"); path != "" {
+	if path := config.GetRKLLMModel(); path != "" {
 		if _, err := os.Stat(path); err == nil {
 			return path
 		}
@@ -493,7 +481,7 @@ func ensureSession(modelName string, contextLen int) error {
 }
 
 func getPromptCacheFile(modelPath string, contextLen int) string {
-	if custom := os.Getenv("RKLLM_CACHE_PATH"); custom != "" {
+	if custom := config.GetRKLLMCachePath(); custom != "" {
 		return custom
 	}
 
@@ -628,7 +616,7 @@ func StreamRKLLM(ctx context.Context, modelName string, history []Message, chann
 		Mode: RKLLM_INFER_GENERATE,
 	}
 
-	cacheEnabled := IsCacheEnabled() && os.Getenv("RKLLM_CACHE_ENABLED") != "false"
+	cacheEnabled := IsCacheEnabled()
 	var cacheParam RKLLMPromptCacheParam
 	systemPrompt := "System:\n" + strings.Join(systemParts, "\n\n") + "\n\n"
 	cacheFile := getPromptCacheFileForSystemPrompt(activeModelPath, contextLen, systemPrompt)
@@ -817,7 +805,7 @@ func ListRKLLMModels() []string {
 		}
 	}
 
-	if envModel := os.Getenv("RKLLM_MODEL"); envModel != "" {
+	if envModel := config.GetRKLLMModel(); envModel != "" {
 		if !seen[envModel] {
 			seen[envModel] = true
 			models = append(models, envModel)

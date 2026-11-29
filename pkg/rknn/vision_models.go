@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"codeberg.org/indievisible/scooter/pkg/config"
 )
 
 // IsValidVisionModelFile checks if the given file exists and is an RKNN model file.
@@ -38,11 +40,9 @@ func ListRKNNVisionModels() []string {
 		}
 	}
 
-	// 1. Direct env vars
-	for _, env := range []string{"SCOOTER_RKNN_VISION_MODEL", "RKNN_VISION_MODEL"} {
-		if val := os.Getenv(env); val != "" {
-			addModel(val)
-		}
+	// 1. Active vision model
+	if val := config.GetActiveRKNNVisionModel(); val != "" {
+		addModel(val)
 	}
 
 	// 2. Known standard paths
@@ -57,15 +57,8 @@ func ListRKNNVisionModels() []string {
 
 	// 3. Search directories
 	var roots []string
-	for _, env := range []string{"SCOOTER_RKNN_MODELS_DIR", "RKNN_MODELS_DIR", "RKNN_MODEL_DIR"} {
-		if val := strings.TrimSpace(os.Getenv(env)); val != "" {
-			roots = append(roots, val)
-		}
-	}
-	if GetConfigRKNNModelsDir != nil {
-		if cfgDir := strings.TrimSpace(GetConfigRKNNModelsDir()); cfgDir != "" {
-			roots = append(roots, cfgDir)
-		}
+	if cfgDir := strings.TrimSpace(config.GetRKNNModelsDir()); cfgDir != "" {
+		roots = append(roots, cfgDir)
 	}
 	if homeDir, err := os.UserHomeDir(); err == nil {
 		roots = append(roots,
@@ -111,14 +104,12 @@ func GetRKNNVisionModelPath(modelName string) string {
 		}
 	}
 
-	for _, env := range []string{"SCOOTER_RKNN_VISION_MODEL", "RKNN_VISION_MODEL"} {
-		if val := strings.TrimSpace(os.Getenv(env)); val != "" {
-			if IsValidVisionModelFile(val) {
-				if abs, err := filepath.Abs(val); err == nil {
-					return abs
-				}
-				return val
+	if val := strings.TrimSpace(config.GetActiveRKNNVisionModel()); val != "" {
+		if IsValidVisionModelFile(val) {
+			if abs, err := filepath.Abs(val); err == nil {
+				return abs
 			}
+			return val
 		}
 	}
 

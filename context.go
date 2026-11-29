@@ -3,11 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"codeberg.org/indievisible/scooter/pkg/config"
 )
 
 const (
@@ -70,15 +71,8 @@ func parseContextSize(raw string) (int, error) {
 
 func detectContextLength(path string) int {
 	minTok := getMinContextTokens()
-	if env := os.Getenv("RKLLM_CONTEXT_LEN"); env != "" {
-		if tokens, err := parseContextSize(env); err == nil && tokens >= minTok {
-			return tokens
-		}
-	}
-	if env := os.Getenv("RKLLM_CONTEXT"); env != "" {
-		if tokens, err := parseContextSize(env); err == nil && tokens >= minTok {
-			return tokens
-		}
+	if ctxLen := config.GetRKLLMContextLen(); ctxLen >= minTok {
+		return ctxLen
 	}
 
 	matches := contextPathRegex.FindStringSubmatch(path)

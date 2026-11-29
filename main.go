@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	tea "github.com/charmbracelet/bubbletea"
@@ -20,7 +21,8 @@ import (
 var workingDir string
 
 func getCacheFile() (string, error) {
-	if custom := os.Getenv("SCOOTER_CACHE_FILE"); custom != "" {
+	if os.Getenv("SCOOTER_CACHE_FILE") != "" {
+		custom := config.GetCacheFile()
 		dir := filepath.Dir(custom)
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return "", fmt.Errorf("mkdir error: %w", err)
@@ -28,15 +30,7 @@ func getCacheFile() (string, error) {
 		return custom, nil
 	}
 
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return "", fmt.Errorf("user cache dir error: %w", err)
-	}
-
-	scooterDir := filepath.Join(cacheDir, "scooter")
-	if customDir := os.Getenv("SCOOTER_CACHE_DIR"); customDir != "" {
-		scooterDir = customDir
-	}
+	scooterDir := config.GetCacheDir()
 	if err := os.MkdirAll(scooterDir, 0755); err != nil {
 		return "", fmt.Errorf("mkdir error: %w", err)
 	}

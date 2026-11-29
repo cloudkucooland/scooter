@@ -6,11 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-)
 
-var (
-	// GetConfigRKNNModelsDir can be provided by caller to supply configured models directory
-	GetConfigRKNNModelsDir func() string
+	"codeberg.org/indievisible/scooter/pkg/config"
 )
 
 // IsValidRKNNModelDir checks whether a given directory qualifies as an RKNN model directory.
@@ -73,27 +70,18 @@ func ListRKNNModels() []string {
 		}
 	}
 
-	// 1. Direct environment variables
-	for _, envVar := range []string{"SCOOTER_RKNN_MODEL", "RKNN_MODEL", "RKNN_MODEL_DIR"} {
-		if val := strings.TrimSpace(os.Getenv(envVar)); val != "" {
-			norm := NormalizeRKNNModelPath(val)
-			if IsValidRKNNModelDir(norm) {
-				addModel(norm)
-			}
+	// 1. Active model
+	if val := strings.TrimSpace(config.GetActiveRKNNModel()); val != "" {
+		norm := NormalizeRKNNModelPath(val)
+		if IsValidRKNNModelDir(norm) {
+			addModel(norm)
 		}
 	}
 
 	// 2. Collect root search directories
 	var roots []string
-	for _, envVar := range []string{"SCOOTER_RKNN_MODELS_DIR", "RKNN_MODELS_DIR", "RKNN_MODEL_DIR"} {
-		if val := strings.TrimSpace(os.Getenv(envVar)); val != "" {
-			roots = append(roots, val)
-		}
-	}
-	if GetConfigRKNNModelsDir != nil {
-		if cfgDir := strings.TrimSpace(GetConfigRKNNModelsDir()); cfgDir != "" {
-			roots = append(roots, cfgDir)
-		}
+	if cfgDir := strings.TrimSpace(config.GetRKNNModelsDir()); cfgDir != "" {
+		roots = append(roots, cfgDir)
 	}
 
 	if homeDir, err := os.UserHomeDir(); err == nil {
@@ -148,10 +136,8 @@ func ListRKNNModels() []string {
 
 // GetDefaultRKNNModelName returns default RKNN model path or identifier
 func GetDefaultRKNNModelName() string {
-	for _, env := range []string{"SCOOTER_RKNN_MODEL", "RKNN_MODEL"} {
-		if val := strings.TrimSpace(os.Getenv(env)); val != "" {
-			return GetRKNNModelPath(val)
-		}
+	if val := strings.TrimSpace(config.GetActiveRKNNModel()); val != "" {
+		return GetRKNNModelPath(val)
 	}
 	return GetRKNNModelPath("lcm-ssd-1b-rknn")
 }
@@ -175,15 +161,13 @@ func GetRKNNModelPath(modelName string) string {
 	}
 
 	if clean == "" {
-		for _, env := range []string{"SCOOTER_RKNN_MODEL", "RKNN_MODEL"} {
-			if val := strings.TrimSpace(os.Getenv(env)); val != "" {
-				norm := NormalizeRKNNModelPath(val)
-				if IsValidRKNNModelDir(norm) {
-					if abs, err := filepath.Abs(norm); err == nil {
-						return abs
-					}
-					return norm
+		if val := strings.TrimSpace(config.GetActiveRKNNModel()); val != "" {
+			norm := NormalizeRKNNModelPath(val)
+			if IsValidRKNNModelDir(norm) {
+				if abs, err := filepath.Abs(norm); err == nil {
+					return abs
 				}
+				return norm
 			}
 		}
 	}
@@ -225,10 +209,8 @@ func GetRKNNModelPath(modelName string) string {
 // CheckRKNNStatus inspects the active RKNN model directory and runtime library.
 func CheckRKNNStatus(modelDir string) string {
 	resolved := GetRKNNModelPath(modelDir)
-	rknnLib := os.Getenv("RKNN_LIB")
-	if rknnLib == "" {
-		rknnLib = "/usr/lib/librknnrt.so"
-	}
+
+	rknnLib := config.GetRKNNLib()
 
 	status := "Model directory valid"
 	if !IsValidRKNNModelDir(resolved) {

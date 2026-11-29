@@ -2,11 +2,11 @@ package rknn
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"sync"
 	"unsafe"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/npu"
 	"github.com/ebitengine/purego"
 )
@@ -122,10 +122,7 @@ var (
 )
 
 func getRKNNLibPath() string {
-	if p := os.Getenv("RKNN_LIB"); p != "" {
-		return p
-	}
-	return "/usr/lib/librknnrt.so"
+	return config.GetRKNNLib()
 }
 
 func LoadLibrary() error {

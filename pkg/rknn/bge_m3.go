@@ -11,6 +11,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	sp "github.com/tggo/goSentencePiece"
 )
 
@@ -47,10 +48,10 @@ type BGEEmbedder struct {
 func NewBGEEmbedder(modelDir string) (*BGEEmbedder, error) {
 	modelDir = strings.TrimSpace(modelDir)
 	if modelDir == "" {
-		modelDir = strings.TrimSpace(os.Getenv("SCOOTER_BGE_M3_MODEL_DIR"))
+		modelDir = strings.TrimSpace(config.GetBGEM3ModelDir())
 	}
-	if modelDir == "" && GetConfigRKNNModelsDir != nil {
-		if cfgModelsDir := strings.TrimSpace(GetConfigRKNNModelsDir()); cfgModelsDir != "" {
+	if modelDir == "" {
+		if cfgModelsDir := strings.TrimSpace(config.GetRKNNModelsDir()); cfgModelsDir != "" {
 			if _, err := os.Stat(filepath.Join(cfgModelsDir, bgeModelFilename)); err == nil {
 				modelDir = cfgModelsDir
 			} else {

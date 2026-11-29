@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
 )
@@ -22,7 +23,7 @@ var (
 // installed, ingestion continues with lexical indexing only.
 func getKnowledgeEmbedder() (knowledge.Embedder, error) {
 	knowledgeEmbedderOnce.Do(func() {
-		modelDir := strings.TrimSpace(os.Getenv("SCOOTER_BGE_M3_MODEL_DIR"))
+		modelDir := strings.TrimSpace(config.GetBGEM3ModelDir())
 		if modelDir == "" {
 			if cfgDir := strings.TrimSpace(loadConfig().RKNNModelsDir); cfgDir != "" {
 				directModel := filepath.Join(cfgDir, "bge-m3_dynamic.rknn")
