@@ -186,15 +186,15 @@ func GetDefaultModelName() string {
 }
 
 func GetRKLLMModelPath(modelName string) string {
-	if path := config.GetRKLLMModel(); path != "" {
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
-	}
-
 	if modelName != "" && (filepath.IsAbs(modelName) || strings.Contains(modelName, "/") || strings.HasSuffix(modelName, ".rkllm")) {
 		if _, err := os.Stat(modelName); err == nil {
 			return modelName
+		}
+	}
+
+	if path := config.GetRKLLMModel(); path != "" {
+		if _, err := os.Stat(path); err == nil {
+			return path
 		}
 	}
 
