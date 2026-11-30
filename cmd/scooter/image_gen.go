@@ -19,7 +19,7 @@ var (
 	sharedCLIPTok     *rknn.Tokenizer
 	sharedCLIPTokDir  string
 	sharedCLIPTokOnce sync.Mutex
-	)
+)
 
 func getCLIPTokenizer(modelDir string) (*rknn.Tokenizer, error) {
 	sharedCLIPTokOnce.Lock()
@@ -85,7 +85,7 @@ func generateImageFile(ctx context.Context, modelDir, prompt, negativePrompt, ou
 	if strings.EqualFold(neg, "none") {
 		neg = ""
 	} else if neg == "" && pipe.UseCFG {
-	        neg = DefaultCFGNegativePrompt
+		neg = DefaultCFGNegativePrompt
 	}
 
 	img, err := pipe.GenerateWithNegative(ctx, prompt, neg, seed, progressFn)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"codeberg.org/indievisible/scooter/pkg/config"
@@ -279,21 +280,70 @@ func (k *KnowledgeDB) IngestText(title, content, collection, sourcePath string) 
 }
 
 // IngestTextWithEmbedder stores chunks and, when configured, their embeddings.
-// It computes vectors before opening the write transaction so NPU inference does
-// not hold SQLite's write lock; chunk and vector rows then commit atomically.
+// It computes vectors before opening the write transaction using a worker pool
+// so NPU inference and CPU tokenization run concurrently without holding
+// SQLite's write lock; chunk and vector rows then commit atomically.
 func (k *KnowledgeDB) IngestTextWithEmbedder(ctx context.Context, title, content, collection, sourcePath string, embedder Embedder) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	chunks := splitIntoChunks(content, 1000)
 	embeddings := make([][]float32, len(chunks))
-	if embedder != nil {
+	if embedder != nil && len(chunks) > 0 {
+		numWorkers := 4
+		if len(chunks) < numWorkers {
+			numWorkers = len(chunks)
+		}
+
+		jobs := make(chan struct {
+			index int
+			text  string
+		}, len(chunks))
+		results := make(chan struct {
+			index  int
+			vector []float32
+			err    error
+		}, len(chunks))
+
 		for i, chunk := range chunks {
-			vector, err := embedder.Embed(ctx, chunk)
-			if err != nil {
-				return "", fmt.Errorf("embed chunk %d: %w", i, err)
+			jobs <- struct {
+				index int
+				text  string
+			}{i, chunk}
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		for w := 0; w < numWorkers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					if err := ctx.Err(); err != nil {
+						results <- struct {
+							index  int
+							vector []float32
+							err    error
+						}{job.index, nil, err}
+						continue
+					}
+					vector, err := embedder.Embed(ctx, job.text)
+					results <- struct {
+						index  int
+						vector []float32
+						err    error
+					}{job.index, vector, err}
+				}
+			}()
+		}
+		wg.Wait()
+		close(results)
+
+		for res := range results {
+			if res.err != nil {
+				return "", fmt.Errorf("embed chunk %d: %w", res.index, res.err)
 			}
-			embeddings[i] = vector
+			embeddings[res.index] = res.vector
 		}
 	}
 	return k.ingestChunks(title, content, collection, sourcePath, chunks, embeddings, embedder)

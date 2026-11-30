@@ -257,11 +257,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(m.pendingTools) > 0 {
 				m.toolRounds++
 				if m.toolRounds > MaxToolRoundsPerTurn {
-				        m.pendingTools = nil
-				        m.chatHistory = append(m.chatHistory, Message{
-				                Role:    "system",
-				                Content: fmt.Sprintf("Stopped tool execution after %d rounds. Review the results and send a new prompt to continue.", MaxToolRoundsPerTurn),
-				        })
+					m.pendingTools = nil
+					m.chatHistory = append(m.chatHistory, Message{
+						Role:    "system",
+						Content: fmt.Sprintf("Stopped tool execution after %d rounds. Review the results and send a new prompt to continue.", MaxToolRoundsPerTurn),
+					})
 					m.refreshViewport()
 					return m, renderCmd
 				}
@@ -282,10 +282,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if !m.streamRenderPending {
-		        m.streamRenderPending = true
-		        return m, tea.Batch(waitForStream(m.streamChan), tea.Tick(StreamRenderInterval, func(time.Time) tea.Msg {
-		                return streamRenderTick{}
-		        }))
+			m.streamRenderPending = true
+			return m, tea.Batch(waitForStream(m.streamChan), tea.Tick(StreamRenderInterval, func(time.Time) tea.Msg {
+				return streamRenderTick{}
+			}))
 		}
 		return m, waitForStream(m.streamChan)
 
@@ -528,15 +528,15 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	}
 
 	if strings.HasPrefix(input, "/imagegenmodel ") {
-	        newModel := strings.TrimSpace(strings.TrimPrefix(input, "/imagegenmodel "))
-	        resolved := rknn.GetRKNNModelPath(newModel)
-	        m.rknnModel = resolved
-	        m.chatHistory = append(m.chatHistory, Message{
-	                Role:    "system",
-	                Content: fmt.Sprintf("Switched RKNN model to %s", resolved),
-	        })
-	        m.refreshViewport()
-	        return nil
+		newModel := strings.TrimSpace(strings.TrimPrefix(input, "/imagegenmodel "))
+		resolved := rknn.GetRKNNModelPath(newModel)
+		m.rknnModel = resolved
+		m.chatHistory = append(m.chatHistory, Message{
+			Role:    "system",
+			Content: fmt.Sprintf("Switched RKNN model to %s", resolved),
+		})
+		m.refreshViewport()
+		return nil
 	}
 
 	if strings.HasPrefix(input, "/visionmodel ") {
@@ -694,6 +694,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 
 	if strings.HasPrefix(input, "/ingest ") {
 		filePath := strings.TrimSpace(strings.TrimPrefix(input, "/ingest "))
+		rkllm.CloseRKLLMSession()
 		kdb, err := knowledge.Open()
 		if err != nil {
 			m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "Error opening knowledge db: " + err.Error()})
@@ -722,6 +723,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 
 	if strings.HasPrefix(input, "/knowledge ") {
 		query := strings.TrimSpace(strings.TrimPrefix(input, "/knowledge "))
+		rkllm.CloseRKLLMSession()
 		kdb, err := knowledge.Open()
 		if err != nil {
 			m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: "Error opening knowledge db: " + err.Error()})
@@ -845,11 +847,11 @@ func (m *model) resumeOrProcessNextTools() tea.Cmd {
 		call := m.pendingTools[0]
 		m.pendingTools = m.pendingTools[1:]
 		if m.toolCallCount >= MaxToolCallsPerTurn {
-		        m.pendingTools = nil
-		        m.chatHistory = append(m.chatHistory, Message{
-		                Role:    "system",
-		                Content: fmt.Sprintf("Stopped tool execution after %d tool calls in this turn.", MaxToolCallsPerTurn),
-		        })
+			m.pendingTools = nil
+			m.chatHistory = append(m.chatHistory, Message{
+				Role:    "system",
+				Content: fmt.Sprintf("Stopped tool execution after %d tool calls in this turn.", MaxToolCallsPerTurn),
+			})
 			m.refreshViewport()
 			return nil
 		}

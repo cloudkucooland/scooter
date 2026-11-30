@@ -18,7 +18,7 @@ func buildKnowledgeContextMessage(results []knowledge.SearchResult, maxTokens in
 
 	headerTokens := estimateTokens(KnowledgeHeader)
 	if headerTokens >= maxTokens {
-	        return "", false
+		return "", false
 	}
 
 	var b strings.Builder

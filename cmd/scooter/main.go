@@ -108,53 +108,53 @@ func saveMessageObject(msg Message) error {
 // System hydration messages are re-evaluated against the current token budget,
 // and malformed JSON records are skipped gracefully while logging debug info.
 func loadHistoryObjects() []Message {
-        cacheFile, err := getCacheFile()
-        if err != nil {
-                logDebug("cache load failed: %v", err)
-                return nil
-        }
-        f, err := os.Open(cacheFile)
-        if err != nil {
-                if !os.IsNotExist(err) {
-                        logDebug("cache load failed opening %s: %v", cacheFile, err)
-                }
-                return nil
-        }
-        defer f.Close()
+	cacheFile, err := getCacheFile()
+	if err != nil {
+		logDebug("cache load failed: %v", err)
+		return nil
+	}
+	f, err := os.Open(cacheFile)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			logDebug("cache load failed opening %s: %v", cacheFile, err)
+		}
+		return nil
+	}
+	defer f.Close()
 
-        var history []Message
-        decoder := json.NewDecoder(f)
-        for decoder.More() {
-                var msg Message
-                if err := decoder.Decode(&msg); err == nil {
-                        // Skip malformed records; cache may be partially valid.
-                        if msg.Role == "system" && strings.HasPrefix(msg.Content, SystemContextPrefix) {
-                                msg.Content = truncateToTokenBudget(msg.Content, config.GetHydrationTokenLimit())
-                        }
-                        history = append(history, msg)
-                } else {
-                        logDebug("cache load skipped malformed record in %s: %v", cacheFile, err)
-                }
-        }
-        return history
+	var history []Message
+	decoder := json.NewDecoder(f)
+	for decoder.More() {
+		var msg Message
+		if err := decoder.Decode(&msg); err == nil {
+			// Skip malformed records; cache may be partially valid.
+			if msg.Role == "system" && strings.HasPrefix(msg.Content, SystemContextPrefix) {
+				msg.Content = truncateToTokenBudget(msg.Content, config.GetHydrationTokenLimit())
+			}
+			history = append(history, msg)
+		} else {
+			logDebug("cache load skipped malformed record in %s: %v", cacheFile, err)
+		}
+	}
+	return history
 }
 
 // loadHydrationContext loads system context from local project files (AGENT.md or GEMINI.md)
 // if they exist and are non-empty, bounding the content to the configured token limit
 // and formatting it with the standard system context prefix.
 func loadHydrationContext() *Message {
-        files := []string{"AGENT.md", "GEMINI.md"}
-        for _, file := range files {
-                content, err := os.ReadFile(file)
-                if err == nil && len(strings.TrimSpace(string(content))) > 0 {
-                        boundedContent := truncateToTokenBudget(string(content), config.GetHydrationTokenLimit())
-                        return &Message{
-                                Role:    "system",
-                                Content: fmt.Sprintf("%s%s:\n%s", SystemContextPrefix, file, boundedContent),
-                        }
-                }
-        }
-        return nil
+	files := []string{"AGENT.md", "GEMINI.md"}
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err == nil && len(strings.TrimSpace(string(content))) > 0 {
+			boundedContent := truncateToTokenBudget(string(content), config.GetHydrationTokenLimit())
+			return &Message{
+				Role:    "system",
+				Content: fmt.Sprintf("%s%s:\n%s", SystemContextPrefix, file, boundedContent),
+			}
+		}
+	}
+	return nil
 }
 
 func buildToolInstructions(tools []Tool) string {
@@ -348,7 +348,6 @@ func main() {
 				return err
 			}
 
-
 			ingestPath := cmd.String("ingest")
 			if ingestPath != "" {
 				collection := cmd.String("collection")
@@ -490,6 +489,7 @@ func runNonInteractive(modelName, toolset, promptText string) error {
 }
 
 func runDirectIngest(ingestVal string, extraArgs []string, collection string) error {
+	rkllm.CloseRKLLMSession()
 	var patterns []string
 	if ingestVal != "" {
 		patterns = append(patterns, ingestVal)
@@ -571,6 +571,7 @@ func runDirectIngest(ingestVal string, extraArgs []string, collection string) er
 }
 
 func runDirectKnowledgeSearch(query, collection string) error {
+	rkllm.CloseRKLLMSession()
 	kdb, err := knowledge.Open()
 	if err != nil {
 		return fmt.Errorf("open knowledge base: %w", err)

@@ -186,77 +186,77 @@ func GetDefaultModelName() string {
 }
 
 func GetRKLLMModelPath(modelName string) string {
-        if modelName != "" {
-                if filepath.IsAbs(modelName) || strings.Contains(modelName, "/") || strings.HasSuffix(modelName, ".rkllm") {
-                        if _, err := os.Stat(modelName); err == nil {
-                                return modelName
-                        }
-                }
+	if modelName != "" {
+		if filepath.IsAbs(modelName) || strings.Contains(modelName, "/") || strings.HasSuffix(modelName, ".rkllm") {
+			if _, err := os.Stat(modelName); err == nil {
+				return modelName
+			}
+		}
 
-                baseDir := getRKLLMModelsDir()
-                target := strings.ToLower(modelName)
-                if !strings.HasSuffix(target, ".rkllm") {
-                        target += ".rkllm"
-                }
+		baseDir := getRKLLMModelsDir()
+		target := strings.ToLower(modelName)
+		if !strings.HasSuffix(target, ".rkllm") {
+			target += ".rkllm"
+		}
 
-                var foundPath string
-                _ = filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
-                        if err == nil && !d.IsDir() {
-                                name := strings.ToLower(d.Name())
-                                if name == target || strings.Contains(strings.ToLower(path), strings.ToLower(modelName)) {
-                                        if strings.HasSuffix(name, ".rkllm") {
-                                                foundPath = path
-                                                return filepath.SkipAll
-                                        }
-                                }
-                        }
-                        return nil
-                })
+		var foundPath string
+		_ = filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				name := strings.ToLower(d.Name())
+				if name == target || strings.Contains(strings.ToLower(path), strings.ToLower(modelName)) {
+					if strings.HasSuffix(name, ".rkllm") {
+						foundPath = path
+						return filepath.SkipAll
+					}
+				}
+			}
+			return nil
+		})
 
-                if foundPath != "" {
-                        return foundPath
-                }
+		if foundPath != "" {
+			return foundPath
+		}
 
-                if _, err := os.Stat(modelName); err == nil {
-                        return modelName
-                }
+		if _, err := os.Stat(modelName); err == nil {
+			return modelName
+		}
 
-                return modelName
-        }
+		return modelName
+	}
 
-        if path := config.GetRKLLMModel(); path != "" {
-                if _, err := os.Stat(path); err == nil {
-                        return path
-                }
-        }
+	if path := config.GetRKLLMModel(); path != "" {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
 
-        baseDir := getRKLLMModelsDir()
-        target := "qwen3-4b.rkllm"
+	baseDir := getRKLLMModelsDir()
+	target := "qwen3-4b.rkllm"
 
-        var foundPath string
-        _ = filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
-                if err == nil && !d.IsDir() {
-                        name := strings.ToLower(d.Name())
-                        if name == target || strings.Contains(name, "qwen3") || strings.Contains(name, "qwen") {
-                                if strings.HasSuffix(name, ".rkllm") {
-                                        foundPath = path
-                                        return filepath.SkipAll
-                                }
-                        }
-                }
-                return nil
-        })
+	var foundPath string
+	_ = filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			name := strings.ToLower(d.Name())
+			if name == target || strings.Contains(name, "qwen3") || strings.Contains(name, "qwen") {
+				if strings.HasSuffix(name, ".rkllm") {
+					foundPath = path
+					return filepath.SkipAll
+				}
+			}
+		}
+		return nil
+	})
 
-        if foundPath != "" {
-                return foundPath
-        }
+	if foundPath != "" {
+		return foundPath
+	}
 
-        matches, _ := filepath.Glob("*.rkllm")
-        if len(matches) > 0 {
-                return matches[0]
-        }
+	matches, _ := filepath.Glob("*.rkllm")
+	if len(matches) > 0 {
+		return matches[0]
+	}
 
-        return "qwen3-4b"
+	return "qwen3-4b"
 }
 
 type rkllmSession struct {
@@ -777,22 +777,22 @@ func RunRKLLMSummary(modelName string, messages []Message) (string, error) {
 }
 
 func CheckRKLLMStatus(modelName string) string {
-        libPath := getRKLLMLibPath()
-        globalSession.mu.Lock()
-        loaded := globalSession.initialized
-        stderr := globalSession.lastStderr
-        ctxLen := globalSession.contextLen
-        activeModelPath := globalSession.modelPath
-        globalSession.mu.Unlock()
+	libPath := getRKLLMLibPath()
+	globalSession.mu.Lock()
+	loaded := globalSession.initialized
+	stderr := globalSession.lastStderr
+	ctxLen := globalSession.contextLen
+	activeModelPath := globalSession.modelPath
+	globalSession.mu.Unlock()
 
-        var modelPath string
-        if modelName != "" {
-                modelPath = GetRKLLMModelPath(modelName)
-        } else if activeModelPath != "" {
-                modelPath = activeModelPath
-        } else {
-                modelPath = GetRKLLMModelPath("")
-        }
+	var modelPath string
+	if modelName != "" {
+		modelPath = GetRKLLMModelPath(modelName)
+	} else if activeModelPath != "" {
+		modelPath = activeModelPath
+	} else {
+		modelPath = GetRKLLMModelPath("")
+	}
 
 	status := "Loaded in NPU memory"
 	if !loaded {

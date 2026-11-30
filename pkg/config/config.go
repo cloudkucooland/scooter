@@ -40,7 +40,7 @@ type Config struct {
 	LogFile                string `json:"log_file"`
 	Debug                  bool   `json:"debug"`
 	RKLLMContextLen        int    `json:"rkllm_context_len"`
-	Collection             string  `json:"collection"`
+	Collection             string `json:"collection"`
 }
 
 var (

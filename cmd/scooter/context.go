@@ -210,10 +210,10 @@ func truncateToTokenBudget(text string, budget int) string {
 	noticeRunes := utf8.RuneCountInString(ContextTruncateNotice)
 
 	if maxRunes <= noticeRunes+4 {
-	        if len(runes) > maxRunes {
-	                return string(runes[:maxRunes])
-	        }
-	        return string(runes)
+		if len(runes) > maxRunes {
+			return string(runes[:maxRunes])
+		}
+		return string(runes)
 	}
 
 	available := maxRunes - noticeRunes

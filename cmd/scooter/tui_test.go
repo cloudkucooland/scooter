@@ -423,7 +423,6 @@ func TestVisionModelAutocompletePopup(t *testing.T) {
 	}
 }
 
-
 func TestModelSwitchCommand(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
