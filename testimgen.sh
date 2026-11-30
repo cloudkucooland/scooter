@@ -1,3 +1,9 @@
 RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/lcm-ssd-1b-rknn' go test -v ./pkg/rknn
 RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/SD1.5_rknn_3588_euler/models/business_rknn' go test -v ./pkg/rknn
-#RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/SD1.5-LCM-ONNX-RKNN2/model' go test -v ./pkg/rknn
+RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/bge-m3-rknn2-rk3588' go test -v ./pkg/rknn
+RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588' go test -v ./pkg/rknn
+RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/resnet50' go test -v ./pkg/rknn
+RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/danielferr85-lcm-sd-1.5-rknn-2.3.2-rk3588' go test -v ./pkg/rknn
+RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/darkbit1001-Stable-Diffusion-1.5-LCM-ONNX-RKNN2' go test -v ./pkg/rknn
+RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/SD1.5_rknn_3588_euler' go test -v ./pkg/rknn
+RKNN_MODEL_DIR='/home/scot/3588-stuff/rknn-models/SD1.5-LCM-ONNX-RKNN2/model' go test -v ./pkg/rknn
