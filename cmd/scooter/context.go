@@ -207,19 +207,18 @@ func truncateToTokenBudget(text string, budget int) string {
 	runes := []rune(text)
 	maxRunes := budget * 3
 
-	const notice = "\n[... truncated for context budget ...]\n"
-	noticeRunes := utf8.RuneCountInString(notice)
+	noticeRunes := utf8.RuneCountInString(ContextTruncateNotice)
 
 	if maxRunes <= noticeRunes+4 {
-		if len(runes) > maxRunes {
-			return string(runes[:maxRunes])
-		}
-		return string(runes)
+	        if len(runes) > maxRunes {
+	                return string(runes[:maxRunes])
+	        }
+	        return string(runes)
 	}
 
 	available := maxRunes - noticeRunes
 	half := available / 2
 	tail := available - half
 
-	return string(runes[:half]) + notice + string(runes[len(runes)-tail:])
+	return string(runes[:half]) + ContextTruncateNotice + string(runes[len(runes)-tail:])
 }

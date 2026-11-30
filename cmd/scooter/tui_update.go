@@ -256,12 +256,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			if len(m.pendingTools) > 0 {
 				m.toolRounds++
-				if m.toolRounds > maxToolRoundsPerTurn {
-					m.pendingTools = nil
-					m.chatHistory = append(m.chatHistory, Message{
-						Role:    "system",
-						Content: fmt.Sprintf("Stopped tool execution after %d rounds. Review the results and send a new prompt to continue.", maxToolRoundsPerTurn),
-					})
+				if m.toolRounds > MaxToolRoundsPerTurn {
+				        m.pendingTools = nil
+				        m.chatHistory = append(m.chatHistory, Message{
+				                Role:    "system",
+				                Content: fmt.Sprintf("Stopped tool execution after %d rounds. Review the results and send a new prompt to continue.", MaxToolRoundsPerTurn),
+				        })
 					m.refreshViewport()
 					return m, renderCmd
 				}
@@ -282,10 +282,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if !m.streamRenderPending {
-			m.streamRenderPending = true
-			return m, tea.Batch(waitForStream(m.streamChan), tea.Tick(streamRenderInterval, func(time.Time) tea.Msg {
-				return streamRenderTick{}
-			}))
+		        m.streamRenderPending = true
+		        return m, tea.Batch(waitForStream(m.streamChan), tea.Tick(StreamRenderInterval, func(time.Time) tea.Msg {
+		                return streamRenderTick{}
+		        }))
 		}
 		return m, waitForStream(m.streamChan)
 
@@ -844,12 +844,12 @@ func (m *model) resumeOrProcessNextTools() tea.Cmd {
 	for len(m.pendingTools) > 0 {
 		call := m.pendingTools[0]
 		m.pendingTools = m.pendingTools[1:]
-		if m.toolCallCount >= maxToolCallsPerTurn {
-			m.pendingTools = nil
-			m.chatHistory = append(m.chatHistory, Message{
-				Role:    "system",
-				Content: fmt.Sprintf("Stopped tool execution after %d tool calls in this turn.", maxToolCallsPerTurn),
-			})
+		if m.toolCallCount >= MaxToolCallsPerTurn {
+		        m.pendingTools = nil
+		        m.chatHistory = append(m.chatHistory, Message{
+		                Role:    "system",
+		                Content: fmt.Sprintf("Stopped tool execution after %d tool calls in this turn.", MaxToolCallsPerTurn),
+		        })
 			m.refreshViewport()
 			return nil
 		}

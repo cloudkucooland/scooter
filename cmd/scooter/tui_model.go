@@ -1,21 +1,16 @@
 package main
 
 import (
-	"context"
-	"fmt"
-	"reflect"
-	"strings"
-	"time"
+        "context"
+        "fmt"
+        "reflect"
+        "strings"
 
-	"codeberg.org/indievisible/scooter/pkg/config"
+        "codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
-)
-
-const (
-	PlaceholderText = "Send a message... ([Esc] to stop generation)"
 )
 
 var (
@@ -53,13 +48,6 @@ type model struct {
 	historyGeneration     uint64
 	activeCollection      string
 }
-
-const streamRenderInterval = 75 * time.Millisecond
-
-const (
-	maxToolRoundsPerTurn = 10
-	maxToolCallsPerTurn  = 20
-)
 
 type streamRenderTick struct{}
 

@@ -20,6 +20,8 @@ import (
 
 var workingDir string
 
+// getCacheFile generates a deterministic cache file path based on the target working directory,
+// producing a sanitized slug and a SHA-256 hash suffix to avoid collisions across different workspaces.
 func getCacheFile() (string, error) {
 	if os.Getenv("SCOOTER_CACHE_FILE") != "" {
 		custom := config.GetCacheFile()
@@ -102,51 +104,57 @@ func saveMessageObject(msg Message) error {
 	return nil
 }
 
+// loadHistoryObjects reads persisted conversation messages from the JSONL cache file.
+// System hydration messages are re-evaluated against the current token budget,
+// and malformed JSON records are skipped gracefully while logging debug info.
 func loadHistoryObjects() []Message {
-	cacheFile, err := getCacheFile()
-	if err != nil {
-		logDebug("cache load failed: %v", err)
-		return nil
-	}
-	f, err := os.Open(cacheFile)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			logDebug("cache load failed opening %s: %v", cacheFile, err)
-		}
-		return nil
-	}
-	defer f.Close()
+        cacheFile, err := getCacheFile()
+        if err != nil {
+                logDebug("cache load failed: %v", err)
+                return nil
+        }
+        f, err := os.Open(cacheFile)
+        if err != nil {
+                if !os.IsNotExist(err) {
+                        logDebug("cache load failed opening %s: %v", cacheFile, err)
+                }
+                return nil
+        }
+        defer f.Close()
 
-	var history []Message
-	decoder := json.NewDecoder(f)
-	for decoder.More() {
-		var msg Message
-		if err := decoder.Decode(&msg); err == nil {
-			if msg.Role == "system" && strings.HasPrefix(msg.Content, "Context loaded from ") {
-				msg.Content = truncateToTokenBudget(msg.Content, config.GetHydrationTokenLimit())
-			}
-			history = append(history, msg)
-		} else {
-			logDebug("cache load skipped malformed record in %s: %v", cacheFile, err)
-		}
-	}
-	return history
+        var history []Message
+        decoder := json.NewDecoder(f)
+        for decoder.More() {
+                var msg Message
+                if err := decoder.Decode(&msg); err == nil {
+                        // Skip malformed records; cache may be partially valid.
+                        if msg.Role == "system" && strings.HasPrefix(msg.Content, SystemContextPrefix) {
+                                msg.Content = truncateToTokenBudget(msg.Content, config.GetHydrationTokenLimit())
+                        }
+                        history = append(history, msg)
+                } else {
+                        logDebug("cache load skipped malformed record in %s: %v", cacheFile, err)
+                }
+        }
+        return history
 }
 
-// Loads system hydration context if AGENT.md or GEMINI.md exists locally
+// loadHydrationContext loads system context from local project files (AGENT.md or GEMINI.md)
+// if they exist and are non-empty, bounding the content to the configured token limit
+// and formatting it with the standard system context prefix.
 func loadHydrationContext() *Message {
-	files := []string{"AGENT.md", "GEMINI.md"}
-	for _, file := range files {
-		content, err := os.ReadFile(file)
-		if err == nil && len(strings.TrimSpace(string(content))) > 0 {
-			boundedContent := truncateToTokenBudget(string(content), config.GetHydrationTokenLimit())
-			return &Message{
-				Role:    "system",
-				Content: fmt.Sprintf("Context loaded from %s:\n%s", file, boundedContent),
-			}
-		}
-	}
-	return nil
+        files := []string{"AGENT.md", "GEMINI.md"}
+        for _, file := range files {
+                content, err := os.ReadFile(file)
+                if err == nil && len(strings.TrimSpace(string(content))) > 0 {
+                        boundedContent := truncateToTokenBudget(string(content), config.GetHydrationTokenLimit())
+                        return &Message{
+                                Role:    "system",
+                                Content: fmt.Sprintf("%s%s:\n%s", SystemContextPrefix, file, boundedContent),
+                        }
+                }
+        }
+        return nil
 }
 
 func buildToolInstructions(tools []Tool) string {
