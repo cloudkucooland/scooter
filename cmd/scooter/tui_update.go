@@ -440,25 +440,30 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	if strings.HasPrefix(input, "/help") {
 		helpText := `Commands:
 - /help: Show this help message
-- /models: List available RKLLM models
-- /model <name>: Switch active RKLLM model
-- /rknnmodels: List available RKNN models
-- /rknnmodel <name>: Switch active RKNN model
-- /visionmodels: List available vision models
+
+- /model <name>: Switch active LLM model
+- /imagegenmodel <name>: Switch active image generation model
 - /visionmodel <name>: Switch active vision model
+- /status: Check model status
+
 - /toolsets: List available toolsets
 - /toolset <name>: Switch active toolset (development, research, web, image, all)
+
 - /context [size]: View or change context limit (e.g. /context 8k, /context 16384)
 - /compress: Manually compress/summarize older conversation history
 - /clear: Clear conversation history and session cache
 - /cleartasks: Clear and reset active task checklist
 - /disablecache: Disable prompt caching and remove cache files
 - /enablecache: Enable prompt caching for the next request
+
 - /file <path>: Load a local file into the conversation
-- /collection [name]: View or change active knowledge collection (or 'all' for global)
+
 - /knowledge <query>: Search knowledge base with active collection filter
-- /status: Check RKLLM backend status
+- /collection [name]: View or change active knowledge collection (or 'all' for global)
+
 - /imagine [--out FILE.png] [--steps N] [--seed N] [--guidance SCALE] [--negative "TEXT|none"] <prompt>
+- /describe <path>: Describe an image's contents
+
 - /quit: Exit Scooter
 - !<command>: Execute a shell command directly (e.g. !ls, !/bin/ls)
 - [Esc]: Abort generation or cancel pending tool confirmation`
@@ -523,15 +528,15 @@ func (m *model) handleCommand(input string) tea.Cmd {
 	}
 
 	if strings.HasPrefix(input, "/imagegenmodel ") {
-		newModel := strings.TrimSpace(strings.TrimPrefix(input, "/imagegenmodel "))
-		resolved := rknn.GetRKNNModelPath(newModel)
-		m.rknnModel = resolved
-		m.chatHistory = append(m.chatHistory, Message{
-			Role:    "system",
-			Content: fmt.Sprintf("Switched RKNN model to %s", resolved),
-		})
-		m.refreshViewport()
-		return nil
+	        newModel := strings.TrimSpace(strings.TrimPrefix(input, "/imagegenmodel "))
+	        resolved := rknn.GetRKNNModelPath(newModel)
+	        m.rknnModel = resolved
+	        m.chatHistory = append(m.chatHistory, Message{
+	                Role:    "system",
+	                Content: fmt.Sprintf("Switched RKNN model to %s", resolved),
+	        })
+	        m.refreshViewport()
+	        return nil
 	}
 
 	if strings.HasPrefix(input, "/visionmodel ") {
@@ -770,7 +775,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		m.saveMessage(userMsg)
 		m.isGeneratingImage = true
 		m.refreshViewport()
-		return describeImageCmd(imagePath, m.activeRKNNVisionModel)
+		return describeImageCmd(imagePath, m.visionModel)
 	}
 
 	if strings.HasPrefix(input, "/imagine") || strings.HasPrefix(input, "/image ") || input == "/image" {

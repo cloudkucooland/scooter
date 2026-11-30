@@ -340,15 +340,6 @@ func main() {
 				return err
 			}
 
-			rknnModel := cmd.String("imagegenmodel")
-			if rknnModel != "" {
-				// XXX setActiveRKNNModel(rknnModel)
-			}
-
-			visionModel := cmd.String("vision-model")
-			if visionModel != "" {
-				// XXX setActiveRKNNVisionModel(visionModel)
-			}
 
 			ingestPath := cmd.String("ingest")
 			if ingestPath != "" {

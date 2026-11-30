@@ -40,6 +40,7 @@ type Config struct {
 	LogFile                string `json:"log_file"`
 	Debug                  bool   `json:"debug"`
 	RKLLMContextLen        int    `json:"rkllm_context_len"`
+	Collection             string  `json:"collection"`
 }
 
 var (
@@ -466,4 +467,14 @@ func GetRKLLMContextLen() int {
 		return v
 	}
 	return 0
+}
+
+func GetConfiguredCollection() string {
+	if p := strings.TrimSpace(os.Getenv("SCOOTER_COLLECTION")); p != "" {
+		return p
+	}
+	if v := LoadConfig().Collection; v != "" {
+		return v
+	}
+	return "main"
 }

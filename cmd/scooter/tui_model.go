@@ -52,8 +52,6 @@ type model struct {
 	seenToolCalls         map[string]bool
 	historyGeneration     uint64
 	activeCollection      string
-	activeRKNNModel       string
-	activeRKNNVisionModel string
 }
 
 const streamRenderInterval = 75 * time.Millisecond
@@ -114,6 +112,7 @@ func initialModel() model {
 		contextLen:    initialCtx,
 		chatHistory:   chatHist,
 		currentBuffer: &strings.Builder{},
+		activeCollection: config.GetConfiguredCollection(),
 	}
 
 	return m

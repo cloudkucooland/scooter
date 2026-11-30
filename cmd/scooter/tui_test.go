@@ -422,3 +422,36 @@ func TestVisionModelAutocompletePopup(t *testing.T) {
 		t.Errorf("expected popup to contain 'Vision Models', got %q", popup)
 	}
 }
+
+
+func TestModelSwitchCommand(t *testing.T) {
+	m := model{
+		textarea:      textarea.New(),
+		viewport:      viewport.New(80, 24),
+		currentBuffer: &strings.Builder{},
+	}
+
+	cmd := m.handleCommand("/model test-llm-model")
+	if cmd != nil {
+		t.Errorf("expected nil cmd for /model switch, got %v", cmd)
+	}
+	if m.modelName == "" {
+		t.Errorf("expected modelName to be non-empty, got %q", m.modelName)
+	}
+}
+
+func TestStatusExecution(t *testing.T) {
+	m := model{
+		textarea:      textarea.New(),
+		viewport:      viewport.New(80, 24),
+		modelName:     "test_model",
+		rknnModel:     "test_rknn",
+		visionModel:   "test_vision",
+		currentBuffer: &strings.Builder{},
+	}
+
+	cmd := m.handleCommand("/status")
+	if cmd == nil {
+		t.Errorf("expected non-nil cmd for /status")
+	}
+}

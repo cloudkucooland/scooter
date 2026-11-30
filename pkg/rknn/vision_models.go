@@ -95,48 +95,55 @@ func ListRKNNVisionModels() []string {
 
 // GetRKNNVisionModelPath resolves a model name or path to an active vision model.
 func GetRKNNVisionModelPath(modelName string) string {
-	clean := strings.TrimSpace(modelName)
-	if clean != "" {
-		if IsValidVisionModelFile(clean) {
-			if abs, err := filepath.Abs(clean); err == nil {
-				return abs
-			}
-			return clean
-		}
-	}
+        clean := strings.TrimSpace(modelName)
+        if clean != "" {
+                if IsValidVisionModelFile(clean) {
+                        if abs, err := filepath.Abs(clean); err == nil {
+                                return abs
+                        }
+                        return clean
+                }
 
-	if val := strings.TrimSpace(config.GetConfiguredRKNNVisionModel()); val != "" {
-		if IsValidVisionModelFile(val) {
-			if abs, err := filepath.Abs(val); err == nil {
-				return abs
-			}
-			return val
-		}
-	}
+                models := ListRKNNVisionModels()
+                target := strings.ToLower(clean)
+                for _, m := range models {
+                        if strings.ToLower(filepath.Base(m)) == target || strings.ToLower(filepath.Base(m)) == target+".rknn" {
+                                return m
+                        }
+                }
+                for _, m := range models {
+                        if strings.Contains(strings.ToLower(m), target) {
+                                return m
+                        }
+                }
+                if _, err := os.Stat(clean); err == nil {
+                        if abs, err := filepath.Abs(clean); err == nil {
+                                return abs
+                        }
+                        return clean
+                }
+        }
 
-	models := ListRKNNVisionModels()
-	if clean != "" {
-		target := strings.ToLower(clean)
-		for _, m := range models {
-			if strings.ToLower(filepath.Base(m)) == target || strings.ToLower(filepath.Base(m)) == target+".rknn" {
-				return m
-			}
-		}
-		for _, m := range models {
-			if strings.Contains(strings.ToLower(m), target) {
-				return m
-			}
-		}
-	}
+        if clean == "" {
+                if val := strings.TrimSpace(config.GetConfiguredRKNNVisionModel()); val != "" {
+                        if IsValidVisionModelFile(val) {
+                                if abs, err := filepath.Abs(val); err == nil {
+                                        return abs
+                                }
+                                return val
+                        }
+                }
+        }
 
-	if len(models) > 0 {
-		return models[0]
-	}
+        models := ListRKNNVisionModels()
+        if len(models) > 0 {
+                return models[0]
+        }
 
-	if clean != "" {
-		return clean
-	}
-	return "mobilenet_v1.rknn"
+        if clean != "" {
+                return clean
+        }
+        return "mobilenet_v1.rknn"
 }
 
 // CheckRKNNVisionStatus inspects the active RKNN vision model file.
