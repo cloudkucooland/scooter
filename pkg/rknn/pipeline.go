@@ -74,7 +74,7 @@ func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error)
 		}
 	}
 
-	// Probe UNet input resolution, layout, and input/output counts
+	// Probe UNet input resolution, layout, and input/output counts.
 	unetCtx, err := p.openSubmodel("unet")
 	if err != nil {
 		return nil, err
@@ -109,7 +109,7 @@ func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error)
 	steps = p.EffectiveSteps(steps)
 	p.Sched = NewScheduler(steps, schedMode)
 
-	// Probe VAE input and output layouts (NHWC vs NCHW)
+	// Probe VAE input and output layouts (NHWC vs NCHW).
 	vaeCtx, err := p.openSubmodel("vae_decoder")
 	if err != nil {
 		return nil, err
@@ -160,6 +160,7 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 		if err != nil {
 			return nil, fmt.Errorf("text encoding failed: %w", err)
 		}
+
 		var uncondEmbeds []float32
 		if p.UseCFG {
 			uncondIDs, _ := p.Tok.EncodeDual(negativePrompt)
@@ -168,19 +169,15 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 				return nil, fmt.Errorf("uncond text encoding failed: %w", err)
 			}
 		}
+
 		latents, err := p.runDiffusionSD15(ctx, condEmbeds, uncondEmbeds, seed, progressFn)
 		if err != nil {
 			return nil, fmt.Errorf("diffusion loop failed: %w", err)
 		}
-		img, err := p.decodeVAE(latents)
-		if err != nil {
-			return nil, fmt.Errorf("VAE decode failed: %w", err)
-		}
-		return img, nil
+		return p.decodeVAE(latents)
 	}
 
 	ids1, ids2 := p.Tok.EncodeDual(prompt)
-
 	promptEmbeds, pooledEmbeds, err := p.encodeDualText(ids1, ids2)
 	if err != nil {
 		return nil, fmt.Errorf("text encoding failed: %w", err)
@@ -190,84 +187,153 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 	if err != nil {
 		return nil, fmt.Errorf("diffusion loop failed: %w", err)
 	}
-
-	img, err := p.decodeVAE(latents)
-	if err != nil {
-		return nil, fmt.Errorf("VAE decode failed: %w", err)
-	}
-	return img, nil
+	return p.decodeVAE(latents)
 }
 
-func runSubmodelZeroCopy(ctx *RKNNContext, writeInput func(mem *TensorMem, attr TensorAttr)) ([][]float32, error) {
+type ioBuffers struct {
+	ctx        *RKNNContext
+	inputsAttr []TensorAttr
+	outputsAttr []TensorAttr
+	inMems     []*TensorMem
+	outMems    []*TensorMem
+}
+
+func allocIOBuffers(ctx *RKNNContext, minInputSizes map[int]uint32) (*ioBuffers, error) {
 	inputsAttr, outputsAttr, err := ctx.QueryIO()
 	if err != nil {
 		return nil, err
 	}
-	if len(inputsAttr) == 0 {
-		return nil, fmt.Errorf("submodel has no inputs")
+
+	b := &ioBuffers{
+		ctx:         ctx,
+		inputsAttr:  inputsAttr,
+		outputsAttr: outputsAttr,
+		inMems:      make([]*TensorMem, len(inputsAttr)),
+		outMems:     make([]*TensorMem, len(outputsAttr)),
 	}
 
-	inMem, err := ctx.CreateMem(inputsAttr[0].Size)
-	if err != nil {
-		return nil, fmt.Errorf("create input mem: %w", err)
+	for i, attr := range inputsAttr {
+		size := attr.Size
+		if minSz, ok := minInputSizes[i]; ok && minSz > size {
+			size = minSz
+		}
+		mem, err := ctx.CreateMem(size)
+		if err != nil {
+			b.free()
+			return nil, fmt.Errorf("create input mem %d: %w", i, err)
+		}
+		b.inMems[i] = mem
+		if err := ctx.SetIOMem(mem, &attr); err != nil {
+			b.free()
+			return nil, fmt.Errorf("set input io mem %d: %w", i, err)
+		}
 	}
-	defer func() { _ = ctx.DestroyMem(inMem) }()
 
-	if err := ctx.SetIOMem(inMem, &inputsAttr[0]); err != nil {
-		return nil, fmt.Errorf("set input io mem: %w", err)
-	}
-
-	outMems := make([]*TensorMem, len(outputsAttr))
 	for i, attr := range outputsAttr {
 		mem, err := ctx.CreateMem(attr.Size)
 		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = ctx.DestroyMem(outMems[j])
-			}
+			b.free()
 			return nil, fmt.Errorf("create output mem %d: %w", i, err)
 		}
-		outMems[i] = mem
+		b.outMems[i] = mem
 		if err := ctx.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = ctx.DestroyMem(outMems[j])
-			}
+			b.free()
 			return nil, fmt.Errorf("set output io mem %d: %w", i, err)
 		}
 	}
-	defer func() {
-		for _, mem := range outMems {
-			_ = ctx.DestroyMem(mem)
+
+	return b, nil
+}
+
+func (b *ioBuffers) free() {
+	for _, mem := range b.inMems {
+		if mem != nil {
+			_ = b.ctx.DestroyMem(mem)
 		}
-	}()
+	}
+	for _, mem := range b.outMems {
+		if mem != nil {
+			_ = b.ctx.DestroyMem(mem)
+		}
+	}
+}
 
-	writeInput(inMem, inputsAttr[0])
-
+func (b *ioBuffers) runAndReadOutputs() ([][]float32, error) {
 	npu.Lock()
-	ret := rknnRun(ctx.handle, nil)
-	npu.Unlock()
+	ret := rknnRun(b.ctx.handle, nil)
 	if ret != 0 {
+		npu.Unlock()
 		return nil, fmt.Errorf("rknn_run failed: %d", ret)
 	}
 
-	results := make([][]float32, len(outputsAttr))
-	for i, attr := range outputsAttr {
-		if attr.Type == RKNN_TENSOR_FLOAT16 {
-			nElems := int(attr.Size) / 2
-			u16Slice := unsafe.Slice((*uint16)(outMems[i].VirtAddr), nElems)
-			out := make([]float32, nElems)
-			for idx, u := range u16Slice {
-				out[idx] = float16ToFloat32(u)
-			}
-			results[i] = out
-		} else {
-			nElems := int(attr.Size) / 4
-			f32Slice := unsafe.Slice((*float32)(outMems[i].VirtAddr), nElems)
-			out := make([]float32, nElems)
-			copy(out, f32Slice)
-			results[i] = out
+	results := make([][]float32, len(b.outputsAttr))
+	var readErr error
+	for i, attr := range b.outputsAttr {
+		out, err := tensorMemToFloat32(b.outMems[i], attr)
+		if err != nil {
+			readErr = err
+			break
 		}
+		results[i] = out
+	}
+	npu.Unlock()
+
+	if readErr != nil {
+		return nil, readErr
 	}
 	return results, nil
+}
+
+func runSubmodelZeroCopy(ctx *RKNNContext, writeInput func(mem *TensorMem, attr TensorAttr)) ([][]float32, error) {
+	bufs, err := allocIOBuffers(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer bufs.free()
+
+	if len(bufs.inputsAttr) == 0 {
+		return nil, fmt.Errorf("submodel has no inputs")
+	}
+
+	writeInput(bufs.inMems[0], bufs.inputsAttr[0])
+	runtime.KeepAlive(bufs)
+
+	return bufs.runAndReadOutputs()
+}
+
+func writeTokenIDsToMem(mem *TensorMem, attr TensorAttr, ids []int32) {
+	if attr.Type == RKNN_TENSOR_INT64 {
+		ids64 := make([]int64, len(ids))
+		for i, v := range ids {
+			ids64[i] = int64(v)
+		}
+		copyInt64ToMem(mem, ids64)
+		runtime.KeepAlive(ids64)
+		return
+	}
+	copyInt32ToMem(mem, ids)
+}
+
+func writeTimestepToMem(mem *TensorMem, attr TensorAttr, timestep int) error {
+	switch attr.Type {
+	case RKNN_TENSOR_INT64:
+		ts := []int64{int64(timestep)}
+		copyInt64ToMem(mem, ts)
+		runtime.KeepAlive(ts)
+		return nil
+	case RKNN_TENSOR_INT32:
+		ts := []int32{int32(timestep)}
+		copyInt32ToMem(mem, ts)
+		runtime.KeepAlive(ts)
+		return nil
+	case RKNN_TENSOR_FLOAT32, RKNN_TENSOR_FLOAT16:
+		ts := []float32{float32(timestep)}
+		copyTensorFloat32ToMem(mem, attr, ts)
+		runtime.KeepAlive(ts)
+		return nil
+	default:
+		return fmt.Errorf("unsupported timestep tensor type %d", attr.Type)
+	}
 }
 
 func (p *Pipeline) encodeSingleText(ids []int32) ([]float32, error) {
@@ -275,19 +341,11 @@ func (p *Pipeline) encodeSingleText(ids []int32) ([]float32, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = enc.Close() }()
+
 	out, err := runSubmodelZeroCopy(enc, func(mem *TensorMem, attr TensorAttr) {
-		if attr.Type == RKNN_TENSOR_INT64 {
-			ids64 := make([]int64, len(ids))
-			for i, v := range ids {
-				ids64[i] = int64(v)
-			}
-			copyInt64ToMem(mem, ids64)
-		} else {
-			dst := unsafe.Slice((*int32)(mem.VirtAddr), len(ids))
-			copy(dst, ids)
-		}
+		writeTokenIDsToMem(mem, attr, ids)
 	})
-	_ = enc.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -307,25 +365,18 @@ func (p *Pipeline) encodeDualText(ids1, ids2 []int32) (promptEmbeds []float32, p
 	if err != nil {
 		return nil, nil, err
 	}
+	defer func() { _ = enc2.Close() }()
+
 	out2, err := runSubmodelZeroCopy(enc2, func(mem *TensorMem, attr TensorAttr) {
-		if attr.Type == RKNN_TENSOR_INT32 {
-			dst := unsafe.Slice((*int32)(mem.VirtAddr), len(ids2))
-			copy(dst, ids2)
-		} else {
-			ids64 := make([]int64, len(ids2))
-			for i, v := range ids2 {
-				ids64[i] = int64(v)
-			}
-			copyInt64ToMem(mem, ids64)
-		}
+		writeTokenIDsToMem(mem, attr, ids2)
 	})
-	_ = enc2.Close()
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(out2) < 2 {
 		return nil, nil, fmt.Errorf("text_encoder_2 returned %d outputs, expected 2", len(out2))
 	}
+
 	pooledEmbeds = out2[0]
 	hidden2 := out2[1]
 
@@ -338,6 +389,33 @@ func (p *Pipeline) encodeDualText(ids1, ids2 []int32) (promptEmbeds []float32, p
 	return promptEmbeds, pooledEmbeds, nil
 }
 
+func (p *Pipeline) initLatents(seed int64) ([]float32, int, int) {
+	p.Sched.Reset(seed)
+	rng := rand.New(rand.NewSource(seed))
+	latentH := p.Height / 8
+	latentW := p.Width / 8
+	latents := make([]float32, 4*latentH*latentW)
+	initSigma := float32(p.Sched.InitNoiseSigma())
+	for i := range latents {
+		latents[i] = float32(rng.NormFloat64()) * initSigma
+	}
+	return latents, latentH, latentW
+}
+
+func (p *Pipeline) formatLatentForInput(sample []float32, attr TensorAttr, latentH, latentW int) []float32 {
+	if p.UNetInIsNHWC || attr.Fmt == RKNN_TENSOR_NHWC {
+		return nchwToNHWC4(sample, latentH, latentW)
+	}
+	return sample
+}
+
+func (p *Pipeline) formatLatentFromOutput(out []float32, attr TensorAttr, latentH, latentW int) []float32 {
+	if attr.Fmt == RKNN_TENSOR_NHWC {
+		return nhwcToNCHW4(out, latentH, latentW)
+	}
+	return out
+}
+
 func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
 	unet, err := p.openSubmodel("unet")
 	if err != nil {
@@ -345,127 +423,48 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 	}
 	defer func() { _ = unet.Close() }()
 
-	inputsAttr, outputsAttr, err := unet.QueryIO()
+	bufs, err := allocIOBuffers(unet, nil)
 	if err != nil {
 		return nil, err
 	}
+	defer bufs.free()
 
-	if !p.UseCFG && len(inputsAttr) == 4 {
-		return p.runDiffusionSD15LCM(ctx, unet, inputsAttr, condEmbeds, seed, progressFn)
+	if !p.UseCFG && len(bufs.inputsAttr) == 4 {
+		return p.runDiffusionSD15LCMWithBufs(ctx, bufs, condEmbeds, seed, progressFn)
 	}
-	if len(outputsAttr) == 0 {
+	if len(bufs.outputsAttr) == 0 {
 		return nil, fmt.Errorf("SD 1.5 UNet has no outputs")
 	}
 
-	p.Sched.Reset(seed)
-	rng := rand.New(rand.NewSource(seed))
-	latentH := p.Height / 8
-	latentW := p.Width / 8
-	latents := make([]float32, 4*latentH*latentW)
-
-	initSigma := float32(p.Sched.InitNoiseSigma())
-	for i := range latents {
-		latents[i] = float32(rng.NormFloat64()) * initSigma
-	}
-
-	guidanceScale := p.GuidanceScale
-	if guidanceScale == 0 {
-		guidanceScale = p.DefaultGuidance()
-	}
-
-	inputMems := make([]*TensorMem, len(inputsAttr))
-	for i, attr := range inputsAttr {
-		mem, err := unet.CreateMem(attr.Size)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = unet.DestroyMem(inputMems[j])
-			}
-			return nil, fmt.Errorf("create SD15 input mem %d: %w", i, err)
-		}
-		inputMems[i] = mem
-		if err := unet.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = unet.DestroyMem(inputMems[j])
-			}
-			return nil, fmt.Errorf("set SD15 input io mem %d: %w", i, err)
-		}
-	}
-	defer func() {
-		for _, mem := range inputMems {
-			_ = unet.DestroyMem(mem)
-		}
-	}()
-
-	outputMems := make([]*TensorMem, len(outputsAttr))
-	for i, attr := range outputsAttr {
-		mem, err := unet.CreateMem(attr.Size)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = unet.DestroyMem(outputMems[j])
-			}
-			return nil, fmt.Errorf("create SD15 output mem %d: %w", i, err)
-		}
-		outputMems[i] = mem
-		if err := unet.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = unet.DestroyMem(outputMems[j])
-			}
-			return nil, fmt.Errorf("set SD15 output io mem %d: %w", i, err)
-		}
-	}
-	defer func() {
-		for _, mem := range outputMems {
-			_ = unet.DestroyMem(mem)
-		}
-	}()
+	latents, latentH, latentW := p.initLatents(seed)
+	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
 
 	runUNetStep := func(sample []float32, timestep int, embeds []float32) ([]float32, error) {
-		inSample := sample
-		if p.UNetInIsNHWC || inputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
-			inSample = nchwToNHWC4(sample, latentH, latentW)
+		inSample := p.formatLatentForInput(sample, bufs.inputsAttr[0], latentH, latentW)
+		if len(bufs.inputsAttr) > 0 {
+			copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], inSample)
 		}
-		if len(inputsAttr) > 0 {
-			copyTensorFloat32ToMem(inputMems[0], inputsAttr[0], inSample)
-		}
-
-		if len(inputsAttr) > 1 {
-			switch inputsAttr[1].Type {
-			case RKNN_TENSOR_INT64:
-				copyInt64ToMem(inputMems[1], []int64{int64(timestep)})
-			case RKNN_TENSOR_INT32:
-				copyInt32ToMem(inputMems[1], []int32{int32(timestep)})
-			case RKNN_TENSOR_FLOAT32, RKNN_TENSOR_FLOAT16:
-				copyTensorFloat32ToMem(inputMems[1], inputsAttr[1], []float32{float32(timestep)})
-			default:
-				return nil, fmt.Errorf("unsupported SD15 timestep tensor type %d", inputsAttr[1].Type)
+		if len(bufs.inputsAttr) > 1 {
+			if err := writeTimestepToMem(bufs.inMems[1], bufs.inputsAttr[1], timestep); err != nil {
+				return nil, fmt.Errorf("SD15 %w", err)
 			}
 		}
-
-		if len(inputsAttr) > 2 && len(embeds) > 0 {
-			copyTensorFloat32ToMem(inputMems[2], inputsAttr[2], embeds)
+		if len(bufs.inputsAttr) > 2 && len(embeds) > 0 {
+			copyTensorFloat32ToMem(bufs.inMems[2], bufs.inputsAttr[2], embeds)
 		}
 
 		runtime.KeepAlive(inSample)
 		runtime.KeepAlive(sample)
 		runtime.KeepAlive(embeds)
 
-		npu.Lock()
-		ret := rknnRun(unet.handle, nil)
-		var noisePred []float32
-		if ret == 0 {
-			noisePred, err = tensorMemToFloat32(outputMems[0], outputsAttr[0])
-		}
-		npu.Unlock()
-		if ret != 0 {
-			return nil, fmt.Errorf("SD15 unet rknn_run failed: %d", ret)
-		}
+		outs, err := bufs.runAndReadOutputs()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("SD15 unet %w", err)
 		}
-		if outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
-			noisePred = nhwcToNCHW4(noisePred, latentH, latentW)
+		if len(outs) == 0 {
+			return nil, fmt.Errorf("SD15 unet returned no outputs")
 		}
-		return noisePred, nil
+		return p.formatLatentFromOutput(outs[0], bufs.outputsAttr[0], latentH, latentW), nil
 	}
 
 	for {
@@ -479,9 +478,10 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 		if progressFn != nil {
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
-		scaledLatents := p.Sched.ScaleModelInput(latents, timestep)
 
+		scaledLatents := p.Sched.ScaleModelInput(latents, timestep)
 		var noisePred []float32
+
 		if len(uncondEmbeds) > 0 && guidanceScale != 1.0 {
 			noiseUncond, err := runUNetStep(scaledLatents, timestep, uncondEmbeds)
 			if err != nil {
@@ -504,81 +504,20 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 
 		latents = p.Sched.Step(noisePred, timestep, latents)
 	}
+
 	return latents, nil
 }
 
-func (p *Pipeline) runDiffusionSD15LCM(ctx context.Context, unet *RKNNContext, inputsAttr []TensorAttr, embeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
-	if len(inputsAttr) != 4 {
-		return nil, fmt.Errorf("SD 1.5 LCM UNet has %d inputs, expected 4", len(inputsAttr))
+func (p *Pipeline) runDiffusionSD15LCMWithBufs(ctx context.Context, bufs *ioBuffers, embeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
+	if len(bufs.inputsAttr) != 4 {
+		return nil, fmt.Errorf("SD 1.5 LCM UNet has %d inputs, expected 4", len(bufs.inputsAttr))
 	}
-
-	_, outputsAttr, err := unet.QueryIO()
-	if err != nil {
-		return nil, err
-	}
-	if len(outputsAttr) == 0 {
+	if len(bufs.outputsAttr) == 0 {
 		return nil, fmt.Errorf("SD 1.5 LCM UNet has no outputs")
 	}
 
-	inputMems := make([]*TensorMem, len(inputsAttr))
-	for i, attr := range inputsAttr {
-		mem, err := unet.CreateMem(attr.Size)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = unet.DestroyMem(inputMems[j])
-			}
-			return nil, fmt.Errorf("create LCM input mem %d: %w", i, err)
-		}
-		inputMems[i] = mem
-		if err := unet.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = unet.DestroyMem(inputMems[j])
-			}
-			return nil, fmt.Errorf("set LCM input io mem %d: %w", i, err)
-		}
-	}
-	defer func() {
-		for _, mem := range inputMems {
-			_ = unet.DestroyMem(mem)
-		}
-	}()
-
-	outputMems := make([]*TensorMem, len(outputsAttr))
-	for i, attr := range outputsAttr {
-		mem, err := unet.CreateMem(attr.Size)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = unet.DestroyMem(outputMems[j])
-			}
-			return nil, fmt.Errorf("create LCM output mem %d: %w", i, err)
-		}
-		outputMems[i] = mem
-		if err := unet.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = unet.DestroyMem(outputMems[j])
-			}
-			return nil, fmt.Errorf("set LCM output io mem %d: %w", i, err)
-		}
-	}
-	defer func() {
-		for _, mem := range outputMems {
-			_ = unet.DestroyMem(mem)
-		}
-	}()
-
-	p.Sched.Reset(seed)
-	rng := rand.New(rand.NewSource(seed))
-	latentH, latentW := p.Height/8, p.Width/8
-	latents := make([]float32, 4*latentH*latentW)
-	initSigma := float32(p.Sched.InitNoiseSigma())
-	for i := range latents {
-		latents[i] = float32(rng.NormFloat64()) * initSigma
-	}
-
-	guidanceScale := p.GuidanceScale
-	if guidanceScale == 0 {
-		guidanceScale = p.DefaultGuidance()
-	}
+	latents, latentH, latentW := p.initLatents(seed)
+	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
 	timestepCond := getGuidanceScaleEmbedding(guidanceScale)
 
 	for {
@@ -593,42 +532,30 @@ func (p *Pipeline) runDiffusionSD15LCM(ctx context.Context, unet *RKNNContext, i
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
 
-		sample := p.Sched.ScaleModelInput(latents, timestep)
-		if inputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
-			sample = nchwToNHWC4(sample, latentH, latentW)
+		sample := p.formatLatentForInput(p.Sched.ScaleModelInput(latents, timestep), bufs.inputsAttr[0], latentH, latentW)
+		copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], sample)
+		if err := writeTimestepToMem(bufs.inMems[1], bufs.inputsAttr[1], timestep); err != nil {
+			return nil, fmt.Errorf("LCM %w", err)
 		}
-		copyTensorFloat32ToMem(inputMems[0], inputsAttr[0], sample)
-		switch inputsAttr[1].Type {
-		case RKNN_TENSOR_INT64:
-			copyInt64ToMem(inputMems[1], []int64{int64(timestep)})
-		case RKNN_TENSOR_INT32:
-			copyInt32ToMem(inputMems[1], []int32{int32(timestep)})
-		case RKNN_TENSOR_FLOAT32, RKNN_TENSOR_FLOAT16:
-			copyTensorFloat32ToMem(inputMems[1], inputsAttr[1], []float32{float32(timestep)})
-		default:
-			return nil, fmt.Errorf("unsupported LCM timestep tensor type %d", inputsAttr[1].Type)
-		}
-		copyTensorFloat32ToMem(inputMems[2], inputsAttr[2], embeds)
-		copyTensorFloat32ToMem(inputMems[3], inputsAttr[3], timestepCond)
+		copyTensorFloat32ToMem(bufs.inMems[2], bufs.inputsAttr[2], embeds)
+		copyTensorFloat32ToMem(bufs.inMems[3], bufs.inputsAttr[3], timestepCond)
 
-		npu.Lock()
-		ret := rknnRun(unet.handle, nil)
-		var modelOutput []float32
-		if ret == 0 {
-			modelOutput, err = tensorMemToFloat32(outputMems[0], outputsAttr[0])
-		}
-		npu.Unlock()
-		if ret != 0 {
-			return nil, fmt.Errorf("LCM unet rknn_run failed: %d", ret)
-		}
+		runtime.KeepAlive(sample)
+		runtime.KeepAlive(embeds)
+		runtime.KeepAlive(timestepCond)
+
+		outs, err := bufs.runAndReadOutputs()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("LCM unet %w", err)
 		}
-		if outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
-			modelOutput = nhwcToNCHW4(modelOutput, latentH, latentW)
+		if len(outs) == 0 {
+			return nil, fmt.Errorf("LCM unet returned no outputs")
 		}
+
+		modelOutput := p.formatLatentFromOutput(outs[0], bufs.outputsAttr[0], latentH, latentW)
 		latents = p.Sched.Step(modelOutput, timestep, latents)
 	}
+
 	return latents, nil
 }
 
@@ -639,106 +566,40 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 	}
 	defer func() { _ = unet.Close() }()
 
-	inputsAttr, outputsAttr, err := unet.QueryIO()
-	if err != nil {
-		return nil, err
-	}
-
-	p.Sched.Reset(seed)
-	rng := rand.New(rand.NewSource(seed))
-	latentH := p.Height / 8
-	latentW := p.Width / 8
-	latents := make([]float32, 4*latentH*latentW)
-
-	initSigma := float32(p.Sched.InitNoiseSigma())
-	for i := range latents {
-		latents[i] = float32(rng.NormFloat64()) * initSigma
-	}
-
-	guidanceScale := p.GuidanceScale
-	if guidanceScale == 0 {
-		guidanceScale = p.DefaultGuidance()
-	}
+	latents, latentH, latentW := p.initLatents(seed)
+	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
 	timestepCond := getGuidanceScaleEmbedding(guidanceScale)
-
 	timeIDs := []float32{
 		float32(p.Height), float32(p.Width),
 		0, 0,
 		float32(p.Height), float32(p.Width),
 	}
 
-	inputMems := make([]*TensorMem, len(inputsAttr))
-	for i, attr := range inputsAttr {
-		size := attr.Size
-		if i == 0 {
-			reqSize := uint32(len(latents) * 4)
-			if size < reqSize {
-				size = reqSize
-			}
-		} else if i == 2 && uint32(len(promptEmbeds)*4) > size {
-			size = uint32(len(promptEmbeds) * 4)
-		} else if i == 3 && uint32(len(timestepCond)*4) > size {
-			size = uint32(len(timestepCond) * 4)
-		} else if i == 4 && uint32(len(timeIDs)*4) > size {
-			size = uint32(len(timeIDs) * 4)
-		} else if i == 5 && uint32(len(pooledEmbeds)*4) > size {
-			size = uint32(len(pooledEmbeds) * 4)
-		}
-		mem, err := unet.CreateMem(size)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = unet.DestroyMem(inputMems[j])
-			}
-			return nil, fmt.Errorf("create input mem %d: %w", i, err)
-		}
-		inputMems[i] = mem
-		if err := unet.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = unet.DestroyMem(inputMems[j])
-			}
-			return nil, fmt.Errorf("set io mem for input %d: %w", i, err)
-		}
+	minSizes := map[int]uint32{
+		0: uint32(len(latents) * 4),
+		2: uint32(len(promptEmbeds) * 4),
+		3: uint32(len(timestepCond) * 4),
+		4: uint32(len(timeIDs) * 4),
+		5: uint32(len(pooledEmbeds) * 4),
 	}
-	defer func() {
-		for _, mem := range inputMems {
-			_ = unet.DestroyMem(mem)
-		}
-	}()
 
-	outputMems := make([]*TensorMem, len(outputsAttr))
-	for i, attr := range outputsAttr {
-		mem, err := unet.CreateMem(attr.Size)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = unet.DestroyMem(outputMems[j])
-			}
-			return nil, fmt.Errorf("create output mem %d: %w", i, err)
-		}
-		outputMems[i] = mem
-		if err := unet.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = unet.DestroyMem(outputMems[j])
-			}
-			return nil, fmt.Errorf("set io mem for output %d: %w", i, err)
-		}
+	bufs, err := allocIOBuffers(unet, minSizes)
+	if err != nil {
+		return nil, err
 	}
-	defer func() {
-		for _, mem := range outputMems {
-			_ = unet.DestroyMem(mem)
-		}
-	}()
+	defer bufs.free()
 
-	if len(inputsAttr) > 2 {
-		copyTensorFloat32ToMem(inputMems[2], inputsAttr[2], promptEmbeds)
+	if len(bufs.inputsAttr) > 2 {
+		copyTensorFloat32ToMem(bufs.inMems[2], bufs.inputsAttr[2], promptEmbeds)
 	}
-	if len(inputsAttr) > 3 {
-		copyTensorFloat32ToMem(inputMems[3], inputsAttr[3], timestepCond)
+	if len(bufs.inputsAttr) > 3 {
+		copyTensorFloat32ToMem(bufs.inMems[3], bufs.inputsAttr[3], timestepCond)
 	}
-	if len(inputsAttr) > 4 {
-		copyTensorFloat32ToMem(inputMems[4], inputsAttr[4], timeIDs)
+	if len(bufs.inputsAttr) > 4 {
+		copyTensorFloat32ToMem(bufs.inMems[4], bufs.inputsAttr[4], timeIDs)
 	}
-	if len(inputsAttr) > 5 {
-		copyTensorFloat32ToMem(inputMems[5], inputsAttr[5], pooledEmbeds)
+	if len(bufs.inputsAttr) > 5 {
+		copyTensorFloat32ToMem(bufs.inMems[5], bufs.inputsAttr[5], pooledEmbeds)
 	}
 
 	for {
@@ -752,62 +613,154 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 		if progressFn != nil {
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
-		scaledLatents := p.Sched.ScaleModelInput(latents, timestep)
-		if p.UNetInIsNHWC {
-			scaledLatents = nchwToNHWC4(scaledLatents, latentH, latentW)
-		}
 
-		copyTensorFloat32ToMem(inputMems[0], inputsAttr[0], scaledLatents)
-
-		tScalar := []int64{int64(timestep)}
-		copyInt64ToMem(inputMems[1], tScalar)
-
-		npu.Lock()
-		ret := rknnRun(unet.handle, nil)
-		npu.Unlock()
-		if ret != 0 {
-			return nil, fmt.Errorf("rknn_run failed: %d", ret)
-		}
-
-		outSize := outputsAttr[0].Size
-		outType := outputsAttr[0].Type
-		var outData []float32
-		if outType == RKNN_TENSOR_FLOAT16 {
-			nElems := int(outSize) / 2
-			u16Slice := unsafe.Slice((*uint16)(outputMems[0].VirtAddr), nElems)
-			outData = make([]float32, nElems)
-			for idx, u := range u16Slice {
-				outData[idx] = float16ToFloat32(u)
+		scaledLatents := p.formatLatentForInput(p.Sched.ScaleModelInput(latents, timestep), bufs.inputsAttr[0], latentH, latentW)
+		copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], scaledLatents)
+		if len(bufs.inputsAttr) > 1 {
+			if err := writeTimestepToMem(bufs.inMems[1], bufs.inputsAttr[1], timestep); err != nil {
+				return nil, fmt.Errorf("SDXL %w", err)
 			}
-		} else {
-			nElems := int(outSize) / 4
-			cSlice := unsafe.Slice((*float32)(outputMems[0].VirtAddr), nElems)
-			outData = make([]float32, nElems)
-			copy(outData, cSlice)
-		}
-		if outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
-			outData = nhwcToNCHW4(outData, latentH, latentW)
 		}
 
+		runtime.KeepAlive(scaledLatents)
+		runtime.KeepAlive(promptEmbeds)
+		runtime.KeepAlive(timestepCond)
+		runtime.KeepAlive(timeIDs)
+		runtime.KeepAlive(pooledEmbeds)
+
+		outs, err := bufs.runAndReadOutputs()
+		if err != nil {
+			return nil, fmt.Errorf("SDXL unet %w", err)
+		}
+		if len(outs) == 0 {
+			return nil, fmt.Errorf("SDXL unet returned no outputs")
+		}
+
+		outData := p.formatLatentFromOutput(outs[0], bufs.outputsAttr[0], latentH, latentW)
 		latents = p.Sched.Step(outData, timestep, latents)
 	}
+
 	return latents, nil
 }
 
+func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
+	vae, err := p.openSubmodel("vae_decoder")
+	if err != nil {
+		return nil, fmt.Errorf("VAE decode failed: %w", err)
+	}
+	defer func() { _ = vae.Close() }()
+
+	scaleFactor := p.VAEScale
+	if scaleFactor == 0 {
+		scaleFactor = sdxlVAEScaleFactor
+	}
+
+	scaled := make([]float32, len(latents))
+	for i, v := range latents {
+		scaled[i] = v / scaleFactor
+	}
+
+	latentH, latentW := p.Height/8, p.Width/8
+	if p.VAEInIsNHWC {
+		scaled = nchwToNHWC4(scaled, latentH, latentW)
+	}
+
+	bufs, err := allocIOBuffers(vae, map[int]uint32{0: uint32(len(scaled) * 4)})
+	if err != nil {
+		return nil, fmt.Errorf("VAE decode failed: %w", err)
+	}
+	defer bufs.free()
+
+	if len(bufs.inputsAttr) > 0 {
+		copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], scaled)
+	}
+	runtime.KeepAlive(scaled)
+
+	outs, err := bufs.runAndReadOutputs()
+	if err != nil {
+		return nil, fmt.Errorf("VAE decode failed: %w", err)
+	}
+	if len(outs) == 0 {
+		return nil, fmt.Errorf("VAE decode failed: decoder returned no outputs")
+	}
+	pixels := outs[0]
+
+	img := image.NewRGBA(image.Rect(0, 0, p.Width, p.Height))
+	planeSize := p.Width * p.Height
+
+	toUint8 := func(v float32) uint8 {
+		clamped := math.Max(0, math.Min(1, float64(v*0.5+0.5)))
+		return uint8(math.Round(clamped * 255.0))
+	}
+
+	for y := 0; y < p.Height; y++ {
+		for x := 0; x < p.Width; x++ {
+			idx := y*p.Width + x
+			var r, g, b float32
+			if p.VAEIsNHWC {
+				r = pixels[idx*3+0]
+				g = pixels[idx*3+1]
+				b = pixels[idx*3+2]
+			} else {
+				r = pixels[0*planeSize+idx]
+				g = pixels[1*planeSize+idx]
+				b = pixels[2*planeSize+idx]
+			}
+			img.SetRGBA(x, y, color.RGBA{R: toUint8(r), G: toUint8(g), B: toUint8(b), A: 255})
+		}
+	}
+	return img, nil
+}
+
 func copyInt64ToMem(mem *TensorMem, src []int64) {
-	if len(src) == 0 || mem.VirtAddr == nil {
+	if len(src) == 0 || mem == nil || mem.VirtAddr == nil {
 		return
 	}
-	dest := unsafe.Slice((*int64)(mem.VirtAddr), len(src))
-	copy(dest, src)
+	maxElems := int(mem.Size) / 8
+	n := len(src)
+	if maxElems > 0 && n > maxElems {
+		n = maxElems
+	}
+	dest := unsafe.Slice((*int64)(mem.VirtAddr), n)
+	copy(dest, src[:n])
 }
 
 func copyInt32ToMem(mem *TensorMem, src []int32) {
-	if len(src) == 0 || mem.VirtAddr == nil {
+	if len(src) == 0 || mem == nil || mem.VirtAddr == nil {
 		return
 	}
-	dest := unsafe.Slice((*int32)(mem.VirtAddr), len(src))
-	copy(dest, src)
+	maxElems := int(mem.Size) / 4
+	n := len(src)
+	if maxElems > 0 && n > maxElems {
+		n = maxElems
+	}
+	dest := unsafe.Slice((*int32)(mem.VirtAddr), n)
+	copy(dest, src[:n])
+}
+
+func copyTensorFloat32ToMem(mem *TensorMem, attr TensorAttr, src []float32) {
+	if len(src) == 0 || mem == nil || mem.VirtAddr == nil {
+		return
+	}
+	if attr.Type == RKNN_TENSOR_FLOAT16 {
+		maxElems := int(mem.Size) / 2
+		n := len(src)
+		if maxElems > 0 && n > maxElems {
+			n = maxElems
+		}
+		dest := unsafe.Slice((*uint16)(mem.VirtAddr), n)
+		for i := 0; i < n; i++ {
+			dest[i] = float32ToFloat16(src[i])
+		}
+		return
+	}
+	maxElems := int(mem.Size) / 4
+	n := len(src)
+	if maxElems > 0 && n > maxElems {
+		n = maxElems
+	}
+	dest := unsafe.Slice((*float32)(mem.VirtAddr), n)
+	copy(dest, src[:n])
 }
 
 func tensorMemToFloat32(mem *TensorMem, attr TensorAttr) ([]float32, error) {
@@ -866,153 +819,26 @@ func float16ToFloat32(h uint16) float32 {
 	return *(*float32)(unsafe.Pointer(&fbits))
 }
 
-func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
-	vae, err := p.openSubmodel("vae_decoder")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = vae.Close() }()
+func float32ToFloat16(f float32) uint16 {
+	bits := math.Float32bits(f)
+	sign := uint16((bits >> 16) & 0x8000)
+	exp := int((bits>>23)&0xff) - 127 + 15
+	mant := bits & 0x7fffff
 
-	inputsAttr, outputsAttr, err := vae.QueryIO()
-	if err != nil {
-		return nil, err
-	}
-
-	scaleFactor := p.VAEScale
-	if scaleFactor == 0 {
-		scaleFactor = sdxlVAEScaleFactor
-	}
-
-	scaled := make([]float32, len(latents))
-	for i, v := range latents {
-		scaled[i] = v / scaleFactor
-	}
-
-	if p.VAEInIsNHWC {
-		scaled = nchwToNHWC4(scaled, p.Height/8, p.Width/8)
-	}
-
-	inputMems := make([]*TensorMem, len(inputsAttr))
-	for i, attr := range inputsAttr {
-		size := attr.Size
-		if i == 0 {
-			reqSize := uint32(len(scaled) * 4)
-			if size < reqSize {
-				size = reqSize
-			}
+	if exp <= 0 {
+		if exp < -10 {
+			return sign
 		}
-		mem, err := vae.CreateMem(size)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = vae.DestroyMem(inputMems[j])
-			}
-			return nil, fmt.Errorf("vae create input mem %d: %w", i, err)
-		}
-		inputMems[i] = mem
-		if err := vae.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = vae.DestroyMem(inputMems[j])
-			}
-			return nil, fmt.Errorf("vae set io mem for input %d: %w", i, err)
-		}
+		mant = (mant | 0x800000) >> uint(1-exp)
+		return sign | uint16((mant+0x1000)>>13)
 	}
-	defer func() {
-		for _, mem := range inputMems {
-			_ = vae.DestroyMem(mem)
+	if exp >= 31 {
+		if exp == 128 && mant != 0 {
+			return sign | 0x7e00 | uint16(mant>>13)
 		}
-	}()
-
-	outputMems := make([]*TensorMem, len(outputsAttr))
-	for i, attr := range outputsAttr {
-		mem, err := vae.CreateMem(attr.Size)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				_ = vae.DestroyMem(outputMems[j])
-			}
-			return nil, fmt.Errorf("vae create output mem %d: %w", i, err)
-		}
-		outputMems[i] = mem
-		if err := vae.SetIOMem(mem, &attr); err != nil {
-			for j := 0; j <= i; j++ {
-				_ = vae.DestroyMem(outputMems[j])
-			}
-			return nil, fmt.Errorf("vae set io mem for output %d: %w", i, err)
-		}
+		return sign | 0x7c00
 	}
-	defer func() {
-		for _, mem := range outputMems {
-			_ = vae.DestroyMem(mem)
-		}
-	}()
-
-	if len(inputsAttr) > 0 {
-		copyTensorFloat32ToMem(inputMems[0], inputsAttr[0], scaled)
-	}
-	runtime.KeepAlive(scaled)
-
-	npu.Lock()
-	ret := rknnRun(vae.handle, nil)
-	npu.Unlock()
-	if ret != 0 {
-		return nil, fmt.Errorf("vae rknn_run failed: %d", ret)
-	}
-
-	outSize := outputsAttr[0].Size
-	outType := outputsAttr[0].Type
-	var pixels []float32
-	if outType == RKNN_TENSOR_FLOAT16 {
-		nElems := int(outSize) / 2
-		u16Slice := unsafe.Slice((*uint16)(outputMems[0].VirtAddr), nElems)
-		pixels = make([]float32, nElems)
-		for idx, u := range u16Slice {
-			pixels[idx] = float16ToFloat32(u)
-		}
-	} else {
-		nElems := int(outSize) / 4
-		cSlice := unsafe.Slice((*float32)(outputMems[0].VirtAddr), nElems)
-		pixels = make([]float32, nElems)
-		copy(pixels, cSlice)
-	}
-
-	img := image.NewRGBA(image.Rect(0, 0, p.Width, p.Height))
-	planeSize := p.Width * p.Height
-
-	toUint8 := func(v float32) uint8 {
-		clamped := math.Max(0, math.Min(1, float64(v*0.5+0.5)))
-		return uint8(math.Round(clamped * 255.0))
-	}
-
-	for y := 0; y < p.Height; y++ {
-		for x := 0; x < p.Width; x++ {
-			idx := y*p.Width + x
-			var r, g, b float32
-			if p.VAEIsNHWC {
-				r = pixels[idx*3+0]
-				g = pixels[idx*3+1]
-				b = pixels[idx*3+2]
-			} else {
-				r = pixels[0*planeSize+idx]
-				g = pixels[1*planeSize+idx]
-				b = pixels[2*planeSize+idx]
-			}
-			img.SetRGBA(x, y, color.RGBA{R: toUint8(r), G: toUint8(g), B: toUint8(b), A: 255})
-		}
-	}
-	return img, nil
-}
-
-func getGuidanceScaleEmbedding(guidanceScale float32) []float32 {
-	const halfDim = 128
-	w := (guidanceScale - 1.0) * 1000.0
-	emb := make([]float32, 256)
-	logStep := math.Log(10000.0) / float64(halfDim)
-	for i := 0; i < halfDim; i++ {
-		freq := math.Exp(-float64(i) * logStep)
-		angle := float64(w) * freq
-		emb[i] = float32(math.Cos(angle))
-		emb[i+halfDim] = float32(math.Sin(angle))
-	}
-	return emb
+	return sign | uint16(exp<<10) | uint16((mant+0x1000)>>13)
 }
 
 func nchwToNHWC4(nchw []float32, h, w int) []float32 {
@@ -1045,43 +871,6 @@ func nhwcToNCHW4(nhwc []float32, h, w int) []float32 {
 		}
 	}
 	return nchw
-}
-
-func copyTensorFloat32ToMem(mem *TensorMem, attr TensorAttr, src []float32) {
-	if len(src) == 0 || mem.VirtAddr == nil {
-		return
-	}
-	if attr.Type == RKNN_TENSOR_FLOAT16 {
-		dest := unsafe.Slice((*uint16)(mem.VirtAddr), len(src))
-		for i, v := range src {
-			dest[i] = float32ToFloat16(v)
-		}
-		return
-	}
-	dest := unsafe.Slice((*float32)(mem.VirtAddr), len(src))
-	copy(dest, src)
-}
-
-func float32ToFloat16(f float32) uint16 {
-	bits := math.Float32bits(f)
-	sign := uint16((bits >> 16) & 0x8000)
-	exp := int((bits>>23)&0xff) - 127 + 15
-	mant := bits & 0x7fffff
-
-	if exp <= 0 {
-		if exp < -10 {
-			return sign
-		}
-		mant = (mant | 0x800000) >> uint(1-exp)
-		return sign | uint16((mant+0x1000)>>13)
-	}
-	if exp >= 31 {
-		if exp == 128 && mant != 0 {
-			return sign | 0x7e00 | uint16(mant>>13)
-		}
-		return sign | 0x7c00
-	}
-	return sign | uint16(exp<<10) | uint16((mant+0x1000)>>13)
 }
 
 func (p *Pipeline) DefaultSteps() int {
@@ -1120,3 +909,18 @@ func (p *Pipeline) EffectiveGuidance(g float32) float32 {
 	}
 	return g
 }
+
+func getGuidanceScaleEmbedding(guidanceScale float32) []float32 {
+	const halfDim = 128
+	w := (guidanceScale - 1.0) * 1000.0
+	emb := make([]float32, 256)
+	logStep := math.Log(10000.0) / float64(halfDim)
+	for i := 0; i < halfDim; i++ {
+		freq := math.Exp(-float64(i) * logStep)
+		angle := float64(w) * freq
+		emb[i] = float32(math.Cos(angle))
+		emb[i+halfDim] = float32(math.Sin(angle))
+	}
+	return emb
+}
+
