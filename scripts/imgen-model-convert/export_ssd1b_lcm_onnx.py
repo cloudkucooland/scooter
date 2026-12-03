@@ -5,14 +5,24 @@ from diffusers import AutoencoderKL, UNet2DConditionModel
 from transformers import CLIPTextModel, CLIPTextModelWithProjection
 import onnx
 
+class TextEncoder1Wrapper(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, input_ids):
+        outputs = self.model(input_ids, output_hidden_states=True)
+        return outputs.hidden_states[-2]
+
+
 class TextEncoder2Wrapper(torch.nn.Module):
     def __init__(self, model):
         super().__init__()
         self.model = model
 
     def forward(self, input_ids):
-        outputs = self.model(input_ids, output_hidden_states=False)
-        return outputs.text_embeds, outputs.last_hidden_state
+        outputs = self.model(input_ids, output_hidden_states=True)
+        return outputs.text_embeds, outputs.hidden_states[-2]
 
 class UnetWrapper(torch.nn.Module):
     """Wraps SDXL/SSD-1B UNet with explicit positional/tensor args for static ONNX export."""
@@ -125,17 +135,18 @@ def main() -> None:
 
     if "text_encoder" in args.subs:
         print("[1/4] Exporting text_encoder...")
-        te1 = CLIPTextModel.from_pretrained(args.base_src / "text_encoder", torch_dtype=dtype)
+        te1_raw = CLIPTextModel.from_pretrained(args.base_src / "text_encoder", torch_dtype=dtype)
+        te1 = TextEncoder1Wrapper(te1_raw)
         dummy_ids1 = torch.ones((1, 77), dtype=torch.int64)
         export_submodel(
             te1,
             (dummy_ids1,),
             ["input_ids"],
-            ["last_hidden_state"],
+            ["penultimate_hidden_state"],
             args.dst / "text_encoder" / "model.onnx",
             args.opset,
         )
-        del te1
+        del te1, te1_raw
 
     if "text_encoder_2" in args.subs:
         print("[2/4] Exporting text_encoder_2...")
@@ -145,12 +156,12 @@ def main() -> None:
         te2 = TextEncoder2Wrapper(te2_raw)
         dummy_ids2 = torch.ones((1, 77), dtype=torch.int64)
         export_submodel(
-		te2,
-		(dummy_ids2,),
-		["input_ids"],
-		["text_embeds", "last_hidden_state"],
-		args.dst / "text_encoder_2" / "model.onnx",
-		args.opset,
+            te2,
+            (dummy_ids2,),
+            ["input_ids"],
+            ["text_embeds", "penultimate_hidden_state"],
+            args.dst / "text_encoder_2" / "model.onnx",
+            args.opset,
         )
         del te2, te2_raw
 

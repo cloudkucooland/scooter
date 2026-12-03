@@ -1,53 +1,144 @@
 package rknn
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 	"math/rand"
+	"os"
+	"strings"
 )
 
 const (
-	numTrainTimesteps = 1000
-	betaStart         = 0.00085
-	betaEnd           = 0.012
-	sigmaData         = 0.5
-	timestepScaling   = 10.0
+	defaultNumTrainTimesteps      = 1000
+	defaultBetaStart              = 0.00085
+	defaultBetaEnd                = 0.012
+	defaultOriginalInferenceSteps = 50
+	sigmaData                     = 0.5
+	defaultTimestepScaling        = 10.0
 )
 
+type SchedulerConfig struct {
+	NumTrainTimesteps      int     `json:"num_train_timesteps"`
+	BetaStart              float64 `json:"beta_start"`
+	BetaEnd                float64 `json:"beta_end"`
+	BetaSchedule           string  `json:"beta_schedule"`
+	OriginalInferenceSteps int     `json:"original_inference_steps"`
+	TimestepScaling        float64 `json:"timestep_scaling"`
+	PredictionType         string  `json:"prediction_type"`
+}
+
+func defaultSchedulerConfig() SchedulerConfig {
+	return SchedulerConfig{
+		NumTrainTimesteps:      defaultNumTrainTimesteps,
+		BetaStart:              defaultBetaStart,
+		BetaEnd:                defaultBetaEnd,
+		BetaSchedule:           "scaled_linear",
+		OriginalInferenceSteps: defaultOriginalInferenceSteps,
+		TimestepScaling:        defaultTimestepScaling,
+		PredictionType:         "epsilon",
+	}
+}
+
+// LoadSchedulerConfig reads a Diffusers scheduler_config.json file, falling back
+// to standard SD/SDXL defaults when the file is absent or fields are omitted.
+func LoadSchedulerConfig(path string) (SchedulerConfig, error) {
+	cfg := defaultSchedulerConfig()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, fmt.Errorf("read %s: %w", path, err)
+	}
+
+	var raw SchedulerConfig
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return cfg, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if raw.NumTrainTimesteps > 0 {
+		cfg.NumTrainTimesteps = raw.NumTrainTimesteps
+	}
+	if raw.BetaStart > 0 {
+		cfg.BetaStart = raw.BetaStart
+	}
+	if raw.BetaEnd > 0 {
+		cfg.BetaEnd = raw.BetaEnd
+	}
+	if s := strings.TrimSpace(raw.BetaSchedule); s != "" {
+		cfg.BetaSchedule = strings.ToLower(s)
+	}
+	if raw.OriginalInferenceSteps > 0 {
+		cfg.OriginalInferenceSteps = raw.OriginalInferenceSteps
+	}
+	if raw.TimestepScaling > 0 {
+		cfg.TimestepScaling = raw.TimestepScaling
+	}
+	if p := strings.TrimSpace(raw.PredictionType); p != "" {
+		cfg.PredictionType = strings.ToLower(p)
+	}
+	return cfg, nil
+}
+
 type Scheduler struct {
-	Mode          string // "lcm" or "euler"
-	Steps         int
-	AlphasCumprod []float64
-	Sigmas        []float64
-	Timesteps     []int
-	stepIndex     int
-	rng           *rand.Rand
+	Mode                   string // "lcm" or "euler"
+	Steps                  int
+	AlphasCumprod          []float64
+	Sigmas                 []float64
+	Timesteps              []int
+	numTrainTimesteps      int
+	originalInferenceSteps int
+	timestepScaling        float64
+	predictionType         string
+	stepIndex              int
+	rng                    *rand.Rand
 }
 
 func NewScheduler(steps int, mode string) *Scheduler {
+	return NewSchedulerWithConfig(steps, mode, defaultSchedulerConfig())
+}
+
+func NewSchedulerWithConfig(steps int, mode string, cfg SchedulerConfig) *Scheduler {
 	if steps < 1 {
 		steps = 4
 	}
 	if mode == "" {
 		mode = "lcm"
 	}
-
-	// 1. Compute scaled-linear betas and cumulative alphas over 1000 training steps
-	alphasCumprod := make([]float64, numTrainTimesteps)
-	sqrtStart := math.Sqrt(betaStart)
-	sqrtEnd := math.Sqrt(betaEnd)
-	prod := 1.0
-	for i := 0; i < numTrainTimesteps; i++ {
-		sqrtBeta := sqrtStart + (sqrtEnd-sqrtStart)*float64(i)/float64(numTrainTimesteps-1)
-		beta := sqrtBeta * sqrtBeta
-		prod *= (1.0 - beta)
-		alphasCumprod[i] = prod
+	def := defaultSchedulerConfig()
+	if cfg.NumTrainTimesteps <= 0 {
+		cfg.NumTrainTimesteps = def.NumTrainTimesteps
+	}
+	if cfg.BetaStart <= 0 {
+		cfg.BetaStart = def.BetaStart
+	}
+	if cfg.BetaEnd <= 0 {
+		cfg.BetaEnd = def.BetaEnd
+	}
+	if cfg.BetaSchedule == "" {
+		cfg.BetaSchedule = def.BetaSchedule
+	}
+	if cfg.OriginalInferenceSteps <= 0 {
+		cfg.OriginalInferenceSteps = def.OriginalInferenceSteps
+	}
+	if cfg.TimestepScaling <= 0 {
+		cfg.TimestepScaling = def.TimestepScaling
+	}
+	if cfg.PredictionType == "" {
+		cfg.PredictionType = def.PredictionType
 	}
 
+	alphasCumprod := computeAlphasCumprod(cfg.NumTrainTimesteps, cfg.BetaStart, cfg.BetaEnd, cfg.BetaSchedule)
+
 	s := &Scheduler{
-		Mode:          mode,
-		Steps:         steps,
-		AlphasCumprod: alphasCumprod,
-		rng:           rand.New(rand.NewSource(42)),
+		Mode:                   mode,
+		Steps:                  steps,
+		AlphasCumprod:          alphasCumprod,
+		numTrainTimesteps:      cfg.NumTrainTimesteps,
+		originalInferenceSteps: cfg.OriginalInferenceSteps,
+		timestepScaling:        cfg.TimestepScaling,
+		predictionType:         cfg.PredictionType,
+		rng:                    rand.New(rand.NewSource(42)),
 	}
 
 	if mode == "lcm" {
@@ -58,40 +149,65 @@ func NewScheduler(steps int, mode string) *Scheduler {
 	return s
 }
 
+func computeAlphasCumprod(n int, betaStartVal, betaEndVal float64, schedule string) []float64 {
+	alphasCumprod := make([]float64, n)
+	denom := float64(maxInt(1, n-1))
+	prod := 1.0
+	switch schedule {
+	case "linear":
+		for i := 0; i < n; i++ {
+			beta := betaStartVal + (betaEndVal-betaStartVal)*float64(i)/denom
+			prod *= 1.0 - beta
+			alphasCumprod[i] = prod
+		}
+	default: // "scaled_linear"
+		sqrtStart := math.Sqrt(betaStartVal)
+		sqrtEnd := math.Sqrt(betaEndVal)
+		for i := 0; i < n; i++ {
+			sqrtBeta := sqrtStart + (sqrtEnd-sqrtStart)*float64(i)/denom
+			beta := sqrtBeta * sqrtBeta
+			prod *= 1.0 - beta
+			alphasCumprod[i] = prod
+		}
+	}
+	return alphasCumprod
+}
+
 func (s *Scheduler) Reset(seed int64) {
 	s.stepIndex = 0
 	s.rng = rand.New(rand.NewSource(seed))
 }
 
 func (s *Scheduler) initLCM() {
-	const originalInferenceSteps = 50
-	stepRatio := numTrainTimesteps / originalInferenceSteps // 20
-
-	// Build the 50-step schedule: [19, 39, ..., 999]
-	lcmOriginTimesteps := make([]int, originalInferenceSteps)
-	for i := 0; i < originalInferenceSteps; i++ {
-		lcmOriginTimesteps[i] = (i+1)*stepRatio - 1
+	origSteps := s.originalInferenceSteps
+	if origSteps <= 0 {
+		origSteps = defaultOriginalInferenceSteps
+	}
+	if origSteps > s.numTrainTimesteps {
+		origSteps = s.numTrainTimesteps
+	}
+	stepRatio := s.numTrainTimesteps / origSteps
+	if stepRatio < 1 {
+		stepRatio = 1
 	}
 
-	// Subsample s.Steps evenly from the 50-step schedule in reverse order
-	steps := s.Steps
-	if steps > originalInferenceSteps {
-		steps = originalInferenceSteps
-	}
-	s.Timesteps = make([]int, steps)
-	if steps == 1 {
-		s.Timesteps[0] = lcmOriginTimesteps[originalInferenceSteps-1]
-		return
-	}
-	for i := 0; i < steps; i++ {
-		pos := float64(i) * float64(originalInferenceSteps-1) / float64(steps-1)
-		idx := originalInferenceSteps - 1 - int(math.Round(pos))
-		if idx < 0 {
-			idx = 0
+	// Build the base inference schedule (e.g. [19, 39, ..., 999] for 50 steps)
+	lcmOriginTimesteps := make([]int, origSteps)
+	for i := 0; i < origSteps; i++ {
+		t := (i+1)*stepRatio - 1
+		if t >= s.numTrainTimesteps {
+			t = s.numTrainTimesteps - 1
 		}
-		if idx >= originalInferenceSteps {
-			idx = originalInferenceSteps - 1
-		}
+		lcmOriginTimesteps[i] = t
+	}
+
+	// Select evenly spaced indices from the reversed schedule, excluding its endpoint.
+	if s.Steps > origSteps {
+		s.Steps = origSteps
+	}
+	s.Timesteps = make([]int, s.Steps)
+	for i := 0; i < s.Steps; i++ {
+		idx := origSteps - 1 - i*origSteps/s.Steps
 		s.Timesteps[i] = lcmOriginTimesteps[idx]
 	}
 }
@@ -101,8 +217,8 @@ func (s *Scheduler) initEuler() {
 	s.Sigmas = make([]float64, s.Steps+1)
 
 	for i := 0; i < s.Steps; i++ {
-		// Linearly spaced timesteps from 999 down to 0
-		tFloat := float64(numTrainTimesteps-1) * float64(s.Steps-1-i) / float64(maxInt(1, s.Steps-1))
+		// Linearly spaced timesteps from numTrainTimesteps-1 down to 0
+		tFloat := float64(s.numTrainTimesteps-1) * float64(s.Steps-1-i) / float64(maxInt(1, s.Steps-1))
 		t := int(math.Round(tFloat))
 		s.Timesteps[i] = t
 
@@ -125,7 +241,7 @@ func (s *Scheduler) InitNoiseSigma() float64 {
 
 // NextTimestep returns the current discrete timestep to feed into the UNet.
 func (s *Scheduler) NextTimestep() (int, bool) {
-	if s.stepIndex >= len(s.Timesteps) {
+	if s.stepIndex < 0 || s.stepIndex >= len(s.Timesteps) {
 		return 0, false
 	}
 	return s.Timesteps[s.stepIndex], true
@@ -133,32 +249,67 @@ func (s *Scheduler) NextTimestep() (int, bool) {
 
 // ScaleModelInput scales the latent tensor before passing it to the UNet.
 func (s *Scheduler) ScaleModelInput(sample []float32, timestep int) []float32 {
-	out := make([]float32, len(sample))
-	if s.Mode == "lcm" {
+	return s.ScaleModelInputInto(nil, sample, timestep)
+}
+
+// ScaleModelInputInto writes the scaled latent tensor into dst (reusing its backing array when large enough).
+// dst may alias sample.
+func (s *Scheduler) ScaleModelInputInto(dst, sample []float32, timestep int) []float32 {
+	if cap(dst) < len(sample) {
+		dst = make([]float32, len(sample))
+	} else {
+		dst = dst[:len(sample)]
+	}
+	if s.Mode == "lcm" || s.stepIndex < 0 || s.stepIndex >= len(s.Sigmas) {
 		// LCM uses unscaled latents directly
-		copy(out, sample)
-		return out
+		copy(dst, sample)
+		return dst
 	}
 	// Euler scales by 1 / sqrt(sigma^2 + 1)
 	sigma := s.Sigmas[s.stepIndex]
 	scale := float32(1.0 / math.Sqrt(sigma*sigma+1.0))
 	for i, v := range sample {
-		out[i] = v * scale
+		dst[i] = v * scale
 	}
-	return out
+	return dst
 }
 
 // Step applies one denoising update and advances the internal step counter.
 func (s *Scheduler) Step(modelOutput []float32, timestep int, sample []float32) []float32 {
-	defer func() { s.stepIndex++ }()
-
-	if s.Mode == "lcm" {
-		return s.stepLCM(modelOutput, timestep, sample)
-	}
-	return s.stepEuler(modelOutput, sample)
+	return s.StepInto(nil, modelOutput, timestep, sample)
 }
 
-func (s *Scheduler) stepLCM(eps []float32, timestep int, sample []float32) []float32 {
+// StepInto applies one denoising update into dst (reusing its backing array when large enough)
+// and advances the internal step counter. dst may alias sample or modelOutput.
+func (s *Scheduler) StepInto(dst, modelOutput []float32, timestep int, sample []float32) []float32 {
+	defer func() { s.stepIndex++ }()
+
+	if cap(dst) < len(sample) {
+		dst = make([]float32, len(sample))
+	} else {
+		dst = dst[:len(sample)]
+	}
+	if s.Mode == "lcm" {
+		return s.stepLCMInto(dst, modelOutput, timestep, sample)
+	}
+	return s.stepEulerInto(dst, modelOutput, sample)
+}
+
+func (s *Scheduler) clampTimestep(timestep int) int {
+	if len(s.AlphasCumprod) == 0 {
+		return 0
+	}
+	if timestep < 0 {
+		return 0
+	}
+	if timestep >= len(s.AlphasCumprod) {
+		return len(s.AlphasCumprod) - 1
+	}
+	return timestep
+}
+
+func (s *Scheduler) stepLCMInto(nextSample, modelOutput []float32, timestep int, sample []float32) []float32 {
+	timestep = s.clampTimestep(timestep)
 	alphaProdT := s.AlphasCumprod[timestep]
 	betaProdT := 1.0 - alphaProdT
 	sqrtAlphaT := math.Sqrt(alphaProdT)
@@ -167,27 +318,38 @@ func (s *Scheduler) stepLCM(eps []float32, timestep int, sample []float32) []flo
 	// Determine previous timestep's cumulative alpha
 	alphaProdTPrev := 1.0
 	isFinalStep := s.stepIndex >= len(s.Timesteps)-1
-	if !isFinalStep {
-		prevT := s.Timesteps[s.stepIndex+1]
+	if !isFinalStep && s.stepIndex >= 0 {
+		prevT := s.clampTimestep(s.Timesteps[s.stepIndex+1])
 		alphaProdTPrev = s.AlphasCumprod[prevT]
 	}
 	betaProdTPrev := 1.0 - alphaProdTPrev
 
 	// Consistency model boundary condition scalings (c_skip, c_out)
-	scaledT := float64(timestep) * timestepScaling
+	scaleT := s.timestepScaling
+	if scaleT <= 0 {
+		scaleT = defaultTimestepScaling
+	}
+	scaledT := float64(timestep) * scaleT
 	cSkip := (sigmaData * sigmaData) / (scaledT*scaledT + sigmaData*sigmaData)
 	cOut := scaledT / math.Sqrt(scaledT*scaledT+sigmaData*sigmaData)
 
-	nextSample := make([]float32, len(sample))
 	sqrtAlphaPrev := math.Sqrt(alphaProdTPrev)
 	sqrtBetaPrev := math.Sqrt(betaProdTPrev)
 
 	for i := range sample {
 		x := float64(sample[i])
-		e := float64(eps[i])
+		m := float64(modelOutput[i])
 
-		// 1. Predict clean x_0 from epsilon prediction
-		predX0 := (x - sqrtBetaT*e) / sqrtAlphaT
+		// 1. Predict clean x_0 according to prediction_type
+		var predX0 float64
+		switch s.predictionType {
+		case "v_prediction":
+			predX0 = sqrtAlphaT*x - sqrtBetaT*m
+		case "sample":
+			predX0 = m
+		default: // "epsilon"
+			predX0 = (x - sqrtBetaT*m) / sqrtAlphaT
+		}
 
 		// 2. Apply consistency boundary condition
 		denoised := cSkip*x + cOut*predX0
@@ -203,16 +365,35 @@ func (s *Scheduler) stepLCM(eps []float32, timestep int, sample []float32) []flo
 	return nextSample
 }
 
-func (s *Scheduler) stepEuler(eps []float32, sample []float32) []float32 {
+func (s *Scheduler) stepEulerInto(nextSample, modelOutput []float32, sample []float32) []float32 {
+	if s.stepIndex < 0 || s.stepIndex+1 >= len(s.Sigmas) {
+		copy(nextSample, sample)
+		return nextSample
+	}
 	sigma := s.Sigmas[s.stepIndex]
 	sigmaNext := s.Sigmas[s.stepIndex+1]
 	dt := sigmaNext - sigma
 
-	nextSample := make([]float32, len(sample))
 	for i := range sample {
-		// For epsilon prediction: pred_x0 = x - sigma * eps -> derivative = (x - pred_x0) / sigma = eps
-		d := float64(eps[i])
-		nextSample[i] = float32(float64(sample[i]) + d*dt)
+		x := float64(sample[i])
+		m := float64(modelOutput[i])
+
+		var d float64
+		switch s.predictionType {
+		case "v_prediction":
+			denom := sigma*sigma + 1.0
+			predX0 := m*(-sigma/math.Sqrt(denom)) + x/denom
+			if sigma > 0 {
+				d = (x - predX0) / sigma
+			}
+		case "sample":
+			if sigma > 0 {
+				d = (x - m) / sigma
+			}
+		default: // "epsilon"
+			d = m
+		}
+		nextSample[i] = float32(x + d*dt)
 	}
 	return nextSample
 }

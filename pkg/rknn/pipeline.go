@@ -1,15 +1,17 @@
 package rknn
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
-	"image/color"
 	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"codeberg.org/indievisible/scooter/pkg/npu"
@@ -43,6 +45,10 @@ type Pipeline struct {
 // scheduler mode, tensor dimensions, and layouts without keeping all submodels
 // resident in NPU/CMA memory simultaneously.
 func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error) {
+	if tok == nil {
+		return nil, fmt.Errorf("tokenizer is required")
+	}
+
 	p := &Pipeline{
 		ModelDir: modelDir,
 		Tok:      tok,
@@ -84,30 +90,9 @@ func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error)
 	if err != nil {
 		return nil, err
 	}
-	p.UNetInCount = len(unetIn)
-	p.UNetOutSize = len(unetOut)
-
-	if len(unetIn) > 0 && unetIn[0].NDims == 4 {
-		if unetIn[0].Fmt == RKNN_TENSOR_NHWC {
-			p.UNetInIsNHWC = true
-			p.Height = int(unetIn[0].Dims[1]) * 8
-			p.Width = int(unetIn[0].Dims[2]) * 8
-		} else {
-			p.Height = int(unetIn[0].Dims[2]) * 8
-			p.Width = int(unetIn[0].Dims[3]) * 8
-		}
+	if err := configurePipelineFromUNetIO(p, unetIn, unetOut, steps); err != nil {
+		return nil, err
 	}
-
-	// Select scheduler mode:
-	// - 3-input SD 1.5 UNet (sample, timestep, encoder_hidden_states) -> standard Euler with CFG
-	// - 4-input SD 1.5 UNet (+ timestep_cond) or 6-input SDXL UNet -> LCM
-	schedMode := "lcm"
-	if p.IsSD15 && p.UNetInCount == 3 {
-		schedMode = "euler"
-		p.UseCFG = true
-	}
-	steps = p.EffectiveSteps(steps)
-	p.Sched = NewScheduler(steps, schedMode)
 
 	// Probe VAE input and output layouts (NHWC vs NCHW).
 	vaeCtx, err := p.openSubmodel("vae_decoder")
@@ -119,15 +104,176 @@ func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error)
 	if err != nil {
 		return nil, err
 	}
-	if len(vaeIn) > 0 && vaeIn[0].Fmt == RKNN_TENSOR_NHWC {
-		p.VAEInIsNHWC = true
-	}
-	p.VAEOutSize = len(vaeOut)
-	if len(vaeOut) > 0 && vaeOut[0].Fmt == RKNN_TENSOR_NHWC {
-		p.VAEIsNHWC = true
+	if err := configurePipelineFromVAEIO(p, vaeIn, vaeOut); err != nil {
+		return nil, err
 	}
 
 	return p, nil
+}
+
+func configurePipelineFromUNetIO(p *Pipeline, unetIn, unetOut []TensorAttr, steps int) error {
+	if len(unetIn) == 0 {
+		return fmt.Errorf("unet has no inputs")
+	}
+	if len(unetOut) == 0 {
+		return fmt.Errorf("unet has no outputs")
+	}
+	p.UNetInCount = len(unetIn)
+	p.UNetOutSize = len(unetOut)
+
+	sampleAttr, ok := findUNetSampleInput(unetIn)
+	if !ok {
+		return fmt.Errorf("unet has no 4D sample input")
+	}
+	if sampleAttr.Fmt == RKNN_TENSOR_NHWC {
+		p.UNetInIsNHWC = true
+		p.Height = int(sampleAttr.Dims[1]) * 8
+		p.Width = int(sampleAttr.Dims[2]) * 8
+	} else {
+		p.UNetInIsNHWC = false
+		p.Height = int(sampleAttr.Dims[2]) * 8
+		p.Width = int(sampleAttr.Dims[3]) * 8
+	}
+	if p.Width <= 0 || p.Height <= 0 || p.Width%8 != 0 || p.Height%8 != 0 {
+		return fmt.Errorf("unet sample input produced invalid image dimensions %dx%d", p.Width, p.Height)
+	}
+
+	if !p.IsSD15 {
+		latentElems := 4 * (p.Height / 8) * (p.Width / 8)
+		binding, err := resolveSDXLUNetInputs(unetIn, latentElems, clipMaxLength*2048, 256, 6, 1280)
+		if err != nil {
+			return fmt.Errorf("invalid SDXL UNet signature: %w", err)
+		}
+		if p.ModelDir != "" &&
+			hasNonZeroTimeCondProjDim(filepath.Join(p.ModelDir, "unet", "config.json")) &&
+			binding.timestepCondIdx < 0 {
+			return fmt.Errorf("invalid SDXL UNet signature: config requires timestep_cond input")
+		}
+	}
+
+	// Select scheduler mode:
+	// - 3-input SD 1.5 UNet -> standard Euler with CFG
+	// - 4-input SD 1.5 UNet (+ timestep_cond) -> LCM
+	// - 5-input SDXL UNet without LCM metadata/timestep_cond -> standard Euler with CFG
+	// - 6-input or LCM-configured SDXL UNet -> LCM
+	schedMode := "lcm"
+	if p.IsSD15 {
+		if p.UNetInCount == 3 {
+			schedMode = "euler"
+			p.UseCFG = true
+		} else {
+			p.UseCFG = false
+		}
+	} else if !isLCMSDXLModel(p.ModelDir, unetIn) {
+		schedMode = "euler"
+		p.UseCFG = true
+	} else {
+		p.UseCFG = false
+	}
+	steps = p.EffectiveSteps(steps)
+	if p.ModelDir != "" {
+		schedCfg, err := LoadSchedulerConfig(filepath.Join(p.ModelDir, "scheduler", "scheduler_config.json"))
+		if err != nil {
+			return fmt.Errorf("load scheduler config: %w", err)
+		}
+		p.Sched = NewSchedulerWithConfig(steps, schedMode, schedCfg)
+	} else {
+		p.Sched = NewScheduler(steps, schedMode)
+	}
+	return nil
+}
+
+func isLCMSDXLModel(modelDir string, unetIn []TensorAttr) bool {
+	for _, attr := range unetIn {
+		if normalizedTensorName(attr) == "timestep_cond" || tensorAttrElementCount(attr) == 256 {
+			return true
+		}
+	}
+	if modelDir != "" {
+		if hasNonZeroTimeCondProjDim(filepath.Join(modelDir, "unet", "config.json")) {
+			return true
+		}
+		schedClass := readSchedulerClassName(filepath.Join(modelDir, "scheduler", "scheduler_config.json"))
+		if strings.Contains(strings.ToLower(schedClass), "lcm") {
+			return true
+		}
+		base := strings.ToLower(filepath.Base(filepath.Clean(modelDir)))
+		if strings.Contains(base, "lcm") || strings.Contains(base, "turbo") {
+			return true
+		}
+		if schedClass != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func hasNonZeroTimeCondProjDim(configPath string) bool {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return false
+	}
+	var cfg struct {
+		TimeCondProjDim *int `json:"time_cond_proj_dim"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return false
+	}
+	return cfg.TimeCondProjDim != nil && *cfg.TimeCondProjDim > 0
+}
+
+func readSchedulerClassName(schedConfigPath string) string {
+	data, err := os.ReadFile(schedConfigPath)
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		ClassName string `json:"_class_name"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.ClassName)
+}
+
+func configurePipelineFromVAEIO(p *Pipeline, vaeIn, vaeOut []TensorAttr) error {
+	if len(vaeIn) == 0 {
+		return fmt.Errorf("vae_decoder has no inputs")
+	}
+	if len(vaeOut) == 0 {
+		return fmt.Errorf("vae_decoder has no outputs")
+	}
+
+	p.VAEInIsNHWC = vaeIn[0].Fmt == RKNN_TENSOR_NHWC
+	p.VAEOutSize = len(vaeOut)
+	p.VAEIsNHWC = vaeOut[0].Fmt == RKNN_TENSOR_NHWC
+
+	if err := validateVAE4DTensorDims(vaeIn[0], 4, p.Height/8, p.Width/8, "input"); err != nil {
+		return err
+	}
+	if err := validateVAE4DTensorDims(vaeOut[0], 3, p.Height, p.Width, "output"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateVAE4DTensorDims(attr TensorAttr, wantC, wantH, wantW int, kind string) error {
+	if attr.NDims != 4 || (attr.Fmt != RKNN_TENSOR_NCHW && attr.Fmt != RKNN_TENSOR_NHWC) {
+		return nil
+	}
+	var gotC, gotH, gotW int
+	if attr.Fmt == RKNN_TENSOR_NHWC {
+		gotH, gotW, gotC = int(attr.Dims[1]), int(attr.Dims[2]), int(attr.Dims[3])
+	} else {
+		gotC, gotH, gotW = int(attr.Dims[1]), int(attr.Dims[2]), int(attr.Dims[3])
+	}
+	if gotC == 0 || gotH == 0 || gotW == 0 {
+		return nil
+	}
+	if gotC != wantC || gotH != wantH || gotW != wantW {
+		return fmt.Errorf("vae_decoder %s has shape CxHxW=%dx%dx%d, expected %dx%dx%d", kind, gotC, gotH, gotW, wantC, wantH, wantW)
+	}
+	return nil
 }
 
 func (p *Pipeline) openSubmodel(sub string) (*RKNNContext, error) {
@@ -154,6 +300,13 @@ func (p *Pipeline) GenerateWithContext(ctx context.Context, prompt string, seed 
 }
 
 func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePrompt string, seed int64, progressFn func(step, total int)) (*image.RGBA, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	if p.IsSD15 {
 		ids, _ := p.Tok.EncodeDual(prompt)
 		condEmbeds, err := p.encodeSingleText(ids)
@@ -163,6 +316,9 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 
 		var uncondEmbeds []float32
 		if p.UseCFG {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			uncondIDs, _ := p.Tok.EncodeDual(negativePrompt)
 			uncondEmbeds, err = p.encodeSingleText(uncondIDs)
 			if err != nil {
@@ -174,6 +330,9 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 		if err != nil {
 			return nil, fmt.Errorf("diffusion loop failed: %w", err)
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return p.decodeVAE(latents)
 	}
 
@@ -183,66 +342,155 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 		return nil, fmt.Errorf("text encoding failed: %w", err)
 	}
 
-	latents, err := p.runDiffusionSDXL(ctx, promptEmbeds, pooledEmbeds, seed, progressFn)
+	var uncondPromptEmbeds, uncondPooledEmbeds []float32
+	if p.UseCFG || strings.TrimSpace(negativePrompt) != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		uncondIDs1, uncondIDs2 := p.Tok.EncodeDual(negativePrompt)
+		uncondPromptEmbeds, uncondPooledEmbeds, err = p.encodeDualText(uncondIDs1, uncondIDs2)
+		if err != nil {
+			return nil, fmt.Errorf("uncond text encoding failed: %w", err)
+		}
+	}
+
+	latents, err := p.runDiffusionSDXL(ctx, promptEmbeds, pooledEmbeds, uncondPromptEmbeds, uncondPooledEmbeds, seed, progressFn)
 	if err != nil {
 		return nil, fmt.Errorf("diffusion loop failed: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return p.decodeVAE(latents)
 }
 
 type ioBuffers struct {
-	ctx        *RKNNContext
-	inputsAttr []TensorAttr
+	ctx         *RKNNContext
+	inputsAttr  []TensorAttr
 	outputsAttr []TensorAttr
-	inMems     []*TensorMem
-	outMems    []*TensorMem
+	inMems      []*TensorMem
+	outMems     []*TensorMem
 }
 
-func allocIOBuffers(ctx *RKNNContext, minInputSizes map[int]uint32) (*ioBuffers, error) {
+func allocIOBuffers(ctx *RKNNContext, minInputElements map[int]uint64) (*ioBuffers, error) {
 	inputsAttr, outputsAttr, err := ctx.QueryIO()
 	if err != nil {
 		return nil, err
 	}
+	return allocIOBuffersFromAttrs(ctx, inputsAttr, outputsAttr, minInputElements)
+}
 
+func resolveIOBufferSizes(attr TensorAttr, minElements uint64, hasMin bool, kind string) (tensorSize, allocSize uint32, err error) {
+	tensorSize = attr.Size
+	if tensorSize == 0 {
+		if elems := tensorAttrElementCount(attr); elems > 0 {
+			if inferred, inferErr := inputTensorByteSize(attr, elems); inferErr == nil {
+				tensorSize = inferred
+			}
+		}
+	}
+	if hasMin {
+		minSize, sizeErr := inputTensorByteSize(attr, minElements)
+		if sizeErr != nil {
+			return 0, 0, fmt.Errorf("size %s tensor %d: %w", kind, attr.Index, sizeErr)
+		}
+		if minSize > tensorSize {
+			tensorSize = minSize
+		}
+	}
+	if tensorSize == 0 {
+		return 0, 0, fmt.Errorf("%s tensor %d has zero buffer size", kind, attr.Index)
+	}
+	allocSize = tensorSize
+	if attr.SizeWithPad > allocSize {
+		allocSize = attr.SizeWithPad
+	}
+	return tensorSize, allocSize, nil
+}
+
+func allocIOBuffersFromAttrs(ctx *RKNNContext, inputsAttr, outputsAttr []TensorAttr, minInputElements map[int]uint64) (*ioBuffers, error) {
 	b := &ioBuffers{
 		ctx:         ctx,
-		inputsAttr:  inputsAttr,
-		outputsAttr: outputsAttr,
+		inputsAttr:  append([]TensorAttr(nil), inputsAttr...),
+		outputsAttr: append([]TensorAttr(nil), outputsAttr...),
 		inMems:      make([]*TensorMem, len(inputsAttr)),
 		outMems:     make([]*TensorMem, len(outputsAttr)),
 	}
 
-	for i, attr := range inputsAttr {
-		size := attr.Size
-		if minSz, ok := minInputSizes[i]; ok && minSz > size {
-			size = minSz
+	for i := range b.inputsAttr {
+		attr := &b.inputsAttr[i]
+		minElements, hasMin := minInputElements[i]
+		tensorSize, allocSize, err := resolveIOBufferSizes(*attr, minElements, hasMin, "input")
+		if err != nil {
+			b.free()
+			return nil, err
 		}
-		mem, err := ctx.CreateMem(size)
+		if attr.Size < tensorSize {
+			attr.Size = tensorSize
+		}
+		mem, err := ctx.CreateMem(allocSize)
 		if err != nil {
 			b.free()
 			return nil, fmt.Errorf("create input mem %d: %w", i, err)
 		}
 		b.inMems[i] = mem
-		if err := ctx.SetIOMem(mem, &attr); err != nil {
+		if err := ctx.SetIOMem(mem, attr); err != nil {
 			b.free()
 			return nil, fmt.Errorf("set input io mem %d: %w", i, err)
 		}
 	}
 
-	for i, attr := range outputsAttr {
-		mem, err := ctx.CreateMem(attr.Size)
+	for i := range b.outputsAttr {
+		attr := &b.outputsAttr[i]
+		tensorSize, allocSize, err := resolveIOBufferSizes(*attr, 0, false, "output")
+		if err != nil {
+			b.free()
+			return nil, err
+		}
+		if attr.Size < tensorSize {
+			attr.Size = tensorSize
+		}
+		mem, err := ctx.CreateMem(allocSize)
 		if err != nil {
 			b.free()
 			return nil, fmt.Errorf("create output mem %d: %w", i, err)
 		}
 		b.outMems[i] = mem
-		if err := ctx.SetIOMem(mem, &attr); err != nil {
+		if err := ctx.SetIOMem(mem, attr); err != nil {
 			b.free()
 			return nil, fmt.Errorf("set output io mem %d: %w", i, err)
 		}
 	}
 
 	return b, nil
+}
+
+func tensorElementByteSize(tensorType uint32) (uint64, error) {
+	switch tensorType {
+	case RKNN_TENSOR_INT64:
+		return 8, nil
+	case RKNN_TENSOR_INT32, RKNN_TENSOR_FLOAT32:
+		return 4, nil
+	case RKNN_TENSOR_FLOAT16:
+		return 2, nil
+	default:
+		return 0, fmt.Errorf("unsupported tensor type %d", tensorType)
+	}
+}
+
+func inputTensorByteSize(attr TensorAttr, elements uint64) (uint32, error) {
+	elementBytes, err := tensorElementByteSize(attr.Type)
+	if err != nil {
+		return 0, fmt.Errorf("unsupported input tensor type %d", attr.Type)
+	}
+	size := elements * elementBytes
+	if elements != 0 && size/elements != elementBytes {
+		return 0, fmt.Errorf("input tensor size overflows")
+	}
+	if size > uint64(^uint32(0)) {
+		return 0, fmt.Errorf("input tensor size %d exceeds supported buffer size", size)
+	}
+	return uint32(size), nil
 }
 
 func (b *ioBuffers) free() {
@@ -258,77 +506,105 @@ func (b *ioBuffers) free() {
 	}
 }
 
-func (b *ioBuffers) runAndReadOutputs() ([][]float32, error) {
+func (b *ioBuffers) runOnly() error {
 	npu.Lock()
 	ret := rknnRun(b.ctx.handle, nil)
+	npu.Unlock()
 	if ret != 0 {
-		npu.Unlock()
-		return nil, fmt.Errorf("rknn_run failed: %d", ret)
+		return fmt.Errorf("rknn_run failed: %d", ret)
+	}
+	return nil
+}
+
+func (b *ioBuffers) runAndReadOutputs() ([][]float32, error) {
+	if err := b.runOnly(); err != nil {
+		return nil, err
 	}
 
 	results := make([][]float32, len(b.outputsAttr))
-	var readErr error
 	for i, attr := range b.outputsAttr {
 		out, err := tensorMemToFloat32(b.outMems[i], attr)
 		if err != nil {
-			readErr = err
-			break
+			return nil, err
 		}
 		results[i] = out
-	}
-	npu.Unlock()
-
-	if readErr != nil {
-		return nil, readErr
 	}
 	return results, nil
 }
 
-func runSubmodelZeroCopy(ctx *RKNNContext, writeInput func(mem *TensorMem, attr TensorAttr)) ([][]float32, error) {
+func (b *ioBuffers) runAndReadFirstOutputInto(dst []float32) ([]float32, error) {
+	if err := b.runOnly(); err != nil {
+		return nil, err
+	}
+	if len(b.outputsAttr) == 0 {
+		return nil, fmt.Errorf("model returned no outputs")
+	}
+	return tensorMemToFloat32Into(dst, b.outMems[0], b.outputsAttr[0])
+}
+
+func runSubmodelZeroCopy(ctx *RKNNContext, writeInput func(mem *TensorMem, attr TensorAttr) error) ([][]float32, []TensorAttr, error) {
 	bufs, err := allocIOBuffers(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer bufs.free()
 
 	if len(bufs.inputsAttr) == 0 {
-		return nil, fmt.Errorf("submodel has no inputs")
+		return nil, nil, fmt.Errorf("submodel has no inputs")
 	}
 
-	writeInput(bufs.inMems[0], bufs.inputsAttr[0])
+	if err := writeInput(bufs.inMems[0], bufs.inputsAttr[0]); err != nil {
+		return nil, nil, err
+	}
 	runtime.KeepAlive(bufs)
 
-	return bufs.runAndReadOutputs()
+	outs, err := bufs.runAndReadOutputs()
+	if err != nil {
+		return nil, nil, err
+	}
+	return outs, bufs.outputsAttr, nil
 }
 
-func writeTokenIDsToMem(mem *TensorMem, attr TensorAttr, ids []int32) {
-	if attr.Type == RKNN_TENSOR_INT64 {
+func writeTokenIDsToMem(mem *TensorMem, attr TensorAttr, ids []int32) error {
+	switch attr.Type {
+	case RKNN_TENSOR_INT64:
 		ids64 := make([]int64, len(ids))
 		for i, v := range ids {
 			ids64[i] = int64(v)
 		}
-		copyInt64ToMem(mem, ids64)
+		if err := copyInt64ToMem(mem, attr, ids64); err != nil {
+			return err
+		}
 		runtime.KeepAlive(ids64)
-		return
+		return nil
+	case RKNN_TENSOR_INT32:
+		return copyInt32ToMem(mem, attr, ids)
+	default:
+		return fmt.Errorf("token tensor %d has unsupported type %d", attr.Index, attr.Type)
 	}
-	copyInt32ToMem(mem, ids)
 }
 
 func writeTimestepToMem(mem *TensorMem, attr TensorAttr, timestep int) error {
 	switch attr.Type {
 	case RKNN_TENSOR_INT64:
 		ts := []int64{int64(timestep)}
-		copyInt64ToMem(mem, ts)
+		if err := copyInt64ToMem(mem, attr, ts); err != nil {
+			return err
+		}
 		runtime.KeepAlive(ts)
 		return nil
 	case RKNN_TENSOR_INT32:
 		ts := []int32{int32(timestep)}
-		copyInt32ToMem(mem, ts)
+		if err := copyInt32ToMem(mem, attr, ts); err != nil {
+			return err
+		}
 		runtime.KeepAlive(ts)
 		return nil
 	case RKNN_TENSOR_FLOAT32, RKNN_TENSOR_FLOAT16:
 		ts := []float32{float32(timestep)}
-		copyTensorFloat32ToMem(mem, attr, ts)
+		if err := copyTensorFloat32ToMem(mem, attr, ts); err != nil {
+			return err
+		}
 		runtime.KeepAlive(ts)
 		return nil
 	default:
@@ -337,25 +613,129 @@ func writeTimestepToMem(mem *TensorMem, attr TensorAttr, timestep int) error {
 }
 
 func (p *Pipeline) encodeSingleText(ids []int32) ([]float32, error) {
+	if len(ids) != clipMaxLength {
+		return nil, fmt.Errorf("text_encoder input has %d token IDs, expected %d", len(ids), clipMaxLength)
+	}
 	enc, err := p.openSubmodel("text_encoder")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = enc.Close() }()
 
-	out, err := runSubmodelZeroCopy(enc, func(mem *TensorMem, attr TensorAttr) {
-		writeTokenIDsToMem(mem, attr, ids)
+	outs, attrs, err := runSubmodelZeroCopy(enc, func(mem *TensorMem, attr TensorAttr) error {
+		return writeTokenIDsToMem(mem, attr, ids)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if len(out) < 1 {
+	return selectCLIP1HiddenOutput(outs, attrs)
+}
+
+func selectCLIP1HiddenOutput(outs [][]float32, attrs []TensorAttr) ([]float32, error) {
+	if len(outs) == 0 {
 		return nil, fmt.Errorf("text_encoder returned no outputs")
 	}
-	return out[0], nil
+	if len(outs) == 1 {
+		if len(outs[0]) == 0 || len(outs[0])%clipMaxLength != 0 {
+			return nil, fmt.Errorf("text_encoder output has %d values, expected a non-zero multiple of %d", len(outs[0]), clipMaxLength)
+		}
+		return outs[0], nil
+	}
+
+	const sdxlCLIP1HiddenSize = clipMaxLength * 768
+	for i, out := range outs {
+		if len(out) == sdxlCLIP1HiddenSize && i < len(attrs) {
+			switch normalizedTensorName(attrs[i]) {
+			case "penultimate_hidden_state", "last_hidden_state", "hidden_states", "encoder_hidden_states":
+				return out, nil
+			}
+		}
+	}
+	for _, out := range outs {
+		if len(out) == sdxlCLIP1HiddenSize {
+			return out, nil
+		}
+	}
+	for i, out := range outs {
+		if i < len(attrs) && attrs[i].NDims == 3 && len(out) > 0 && len(out)%clipMaxLength == 0 {
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("text_encoder returned %d outputs with no %d-token sequence hidden state", len(outs), clipMaxLength)
+}
+
+func selectCLIP2Outputs(outs [][]float32, attrs []TensorAttr) (hidden2, pooled []float32, err error) {
+	const (
+		wantPooled  = 1280
+		wantHidden2 = clipMaxLength * 1280
+	)
+	if len(outs) < 2 {
+		return nil, nil, fmt.Errorf("text_encoder_2 returned %d outputs, expected at least 2", len(outs))
+	}
+
+	pooledIdx := -1
+	hiddenIdx := -1
+	for i, out := range outs {
+		if i >= len(attrs) {
+			continue
+		}
+		switch normalizedTensorName(attrs[i]) {
+		case "text_embeds", "pooled_embeds", "pooler_output":
+			if pooledIdx < 0 && len(out) == wantPooled {
+				pooledIdx = i
+			}
+		case "penultimate_hidden_state", "last_hidden_state", "hidden_states", "encoder_hidden_states":
+			if hiddenIdx < 0 && len(out) == wantHidden2 {
+				hiddenIdx = i
+			}
+		}
+	}
+	if pooledIdx < 0 {
+		for i, out := range outs {
+			if i != hiddenIdx && len(out) == wantPooled {
+				pooledIdx = i
+				break
+			}
+		}
+	}
+	if hiddenIdx < 0 {
+		for i, out := range outs {
+			if i != pooledIdx && len(out) == wantHidden2 {
+				hiddenIdx = i
+				break
+			}
+		}
+	}
+	if pooledIdx < 0 || hiddenIdx < 0 {
+		sizes := make([]int, len(outs))
+		for i, out := range outs {
+			sizes[i] = len(out)
+		}
+		return nil, nil, fmt.Errorf("text_encoder_2 outputs %v do not contain expected pooled (%d) and hidden (%d) embeddings", sizes, wantPooled, wantHidden2)
+	}
+	return outs[hiddenIdx], outs[pooledIdx], nil
+}
+
+func concatSDXLTextEmbeddings(hidden1, hidden2 []float32) ([]float32, error) {
+	const seqLen = clipMaxLength
+	if want := seqLen * 768; len(hidden1) != want {
+		return nil, fmt.Errorf("text_encoder hidden output has %d values, expected %d (77x768)", len(hidden1), want)
+	}
+	if want := seqLen * 1280; len(hidden2) != want {
+		return nil, fmt.Errorf("text_encoder_2 hidden output has %d values, expected %d (77x1280)", len(hidden2), want)
+	}
+	promptEmbeds := make([]float32, seqLen*(768+1280))
+	for t := 0; t < seqLen; t++ {
+		copy(promptEmbeds[t*2048:t*2048+768], hidden1[t*768:(t+1)*768])
+		copy(promptEmbeds[t*2048+768:(t+1)*2048], hidden2[t*1280:(t+1)*1280])
+	}
+	return promptEmbeds, nil
 }
 
 func (p *Pipeline) encodeDualText(ids1, ids2 []int32) (promptEmbeds []float32, pooledEmbeds []float32, err error) {
+	if len(ids2) != clipMaxLength {
+		return nil, nil, fmt.Errorf("text_encoder_2 input has %d token IDs, expected %d", len(ids2), clipMaxLength)
+	}
 	hidden1, err := p.encodeSingleText(ids1)
 	if err != nil {
 		return nil, nil, err
@@ -367,24 +747,20 @@ func (p *Pipeline) encodeDualText(ids1, ids2 []int32) (promptEmbeds []float32, p
 	}
 	defer func() { _ = enc2.Close() }()
 
-	out2, err := runSubmodelZeroCopy(enc2, func(mem *TensorMem, attr TensorAttr) {
-		writeTokenIDsToMem(mem, attr, ids2)
+	outs2, attrs2, err := runSubmodelZeroCopy(enc2, func(mem *TensorMem, attr TensorAttr) error {
+		return writeTokenIDsToMem(mem, attr, ids2)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(out2) < 2 {
-		return nil, nil, fmt.Errorf("text_encoder_2 returned %d outputs, expected 2", len(out2))
+
+	hidden2, pooledEmbeds, err := selectCLIP2Outputs(outs2, attrs2)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	pooledEmbeds = out2[0]
-	hidden2 := out2[1]
-
-	const seqLen = 77
-	promptEmbeds = make([]float32, seqLen*(768+1280))
-	for t := 0; t < seqLen; t++ {
-		copy(promptEmbeds[t*2048:t*2048+768], hidden1[t*768:(t+1)*768])
-		copy(promptEmbeds[t*2048+768:(t+1)*2048], hidden2[t*1280:(t+1)*1280])
+	promptEmbeds, err = concatSDXLTextEmbeddings(hidden1, hidden2)
+	if err != nil {
+		return nil, nil, err
 	}
 	return promptEmbeds, pooledEmbeds, nil
 }
@@ -402,18 +778,43 @@ func (p *Pipeline) initLatents(seed int64) ([]float32, int, int) {
 	return latents, latentH, latentW
 }
 
-func (p *Pipeline) formatLatentForInput(sample []float32, attr TensorAttr, latentH, latentW int) []float32 {
-	if p.UNetInIsNHWC || attr.Fmt == RKNN_TENSOR_NHWC {
-		return nchwToNHWC4(sample, latentH, latentW)
-	}
-	return sample
+func (p *Pipeline) formatLatentForInput(sample []float32, attr TensorAttr, latentH, latentW int) ([]float32, error) {
+	return p.formatLatentForInputInto(nil, sample, attr, latentH, latentW)
 }
 
-func (p *Pipeline) formatLatentFromOutput(out []float32, attr TensorAttr, latentH, latentW int) []float32 {
-	if attr.Fmt == RKNN_TENSOR_NHWC {
-		return nhwcToNCHW4(out, latentH, latentW)
+func (p *Pipeline) formatLatentForInputInto(dst, sample []float32, attr TensorAttr, latentH, latentW int) ([]float32, error) {
+	if err := validateLatentSize(sample, latentH, latentW); err != nil {
+		return nil, fmt.Errorf("invalid latent input: %w", err)
 	}
-	return out
+	if p.UNetInIsNHWC || attr.Fmt == RKNN_TENSOR_NHWC {
+		return nchwToNHWC4Into(dst, sample, latentH, latentW), nil
+	}
+	return sample, nil
+}
+
+func (p *Pipeline) formatLatentFromOutput(out []float32, attr TensorAttr, latentH, latentW int) ([]float32, error) {
+	return p.formatLatentFromOutputInto(nil, out, attr, latentH, latentW)
+}
+
+func (p *Pipeline) formatLatentFromOutputInto(dst, out []float32, attr TensorAttr, latentH, latentW int) ([]float32, error) {
+	if err := validateLatentSize(out, latentH, latentW); err != nil {
+		return nil, fmt.Errorf("invalid latent output tensor %d: %w", attr.Index, err)
+	}
+	if attr.Fmt == RKNN_TENSOR_NHWC {
+		return nhwcToNCHW4Into(dst, out, latentH, latentW), nil
+	}
+	return out, nil
+}
+
+func validateLatentSize(values []float32, height, width int) error {
+	if height <= 0 || width <= 0 {
+		return fmt.Errorf("invalid latent dimensions %dx%d", height, width)
+	}
+	want := 4 * height * width
+	if len(values) != want {
+		return fmt.Errorf("got %d values for latent dimensions 4x%dx%d; want %d", len(values), height, width, want)
+	}
+	return nil
 }
 
 func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
@@ -435,36 +836,52 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 	if len(bufs.outputsAttr) == 0 {
 		return nil, fmt.Errorf("SD 1.5 UNet has no outputs")
 	}
+	if len(bufs.inputsAttr) == 0 {
+		return nil, fmt.Errorf("SD 1.5 UNet has no inputs")
+	}
 
 	latents, latentH, latentW := p.initLatents(seed)
 	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
+	var scaledIn, nhwcIn, rawOut, uncondOut, condOut, cfgOut []float32
 
-	runUNetStep := func(sample []float32, timestep int, embeds []float32) ([]float32, error) {
-		inSample := p.formatLatentForInput(sample, bufs.inputsAttr[0], latentH, latentW)
-		if len(bufs.inputsAttr) > 0 {
-			copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], inSample)
+	runUNetStep := func(sample []float32, timestep int, embeds []float32, dst []float32) ([]float32, error) {
+		inSample, err := p.formatLatentForInputInto(nhwcIn, sample, bufs.inputsAttr[0], latentH, latentW)
+		if err != nil {
+			return nil, err
+		}
+		if p.UNetInIsNHWC || bufs.inputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
+			nhwcIn = inSample
+		}
+		if err := copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], inSample); err != nil {
+			return nil, fmt.Errorf("SD15 input sample: %w", err)
 		}
 		if len(bufs.inputsAttr) > 1 {
 			if err := writeTimestepToMem(bufs.inMems[1], bufs.inputsAttr[1], timestep); err != nil {
 				return nil, fmt.Errorf("SD15 %w", err)
 			}
 		}
-		if len(bufs.inputsAttr) > 2 && len(embeds) > 0 {
-			copyTensorFloat32ToMem(bufs.inMems[2], bufs.inputsAttr[2], embeds)
+		if len(bufs.inputsAttr) > 2 {
+			if err := copyTensorFloat32ToMem(bufs.inMems[2], bufs.inputsAttr[2], embeds); err != nil {
+				return nil, fmt.Errorf("SD15 input embeddings: %w", err)
+			}
 		}
 
 		runtime.KeepAlive(inSample)
 		runtime.KeepAlive(sample)
 		runtime.KeepAlive(embeds)
 
-		outs, err := bufs.runAndReadOutputs()
+		var outSlice []float32
+		if bufs.outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
+			rawOut, err = bufs.runAndReadFirstOutputInto(rawOut)
+			outSlice = rawOut
+		} else {
+			dst, err = bufs.runAndReadFirstOutputInto(dst)
+			outSlice = dst
+		}
 		if err != nil {
 			return nil, fmt.Errorf("SD15 unet %w", err)
 		}
-		if len(outs) == 0 {
-			return nil, fmt.Errorf("SD15 unet returned no outputs")
-		}
-		return p.formatLatentFromOutput(outs[0], bufs.outputsAttr[0], latentH, latentW), nil
+		return p.formatLatentFromOutputInto(dst, outSlice, bufs.outputsAttr[0], latentH, latentW)
 	}
 
 	for {
@@ -479,30 +896,32 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
 
-		scaledLatents := p.Sched.ScaleModelInput(latents, timestep)
+		scaledIn = p.Sched.ScaleModelInputInto(scaledIn, latents, timestep)
 		var noisePred []float32
 
 		if len(uncondEmbeds) > 0 && guidanceScale != 1.0 {
-			noiseUncond, err := runUNetStep(scaledLatents, timestep, uncondEmbeds)
+			uncondOut, err = runUNetStep(scaledIn, timestep, uncondEmbeds, uncondOut)
 			if err != nil {
 				return nil, fmt.Errorf("uncond step: %w", err)
 			}
-			noiseCond, err := runUNetStep(scaledLatents, timestep, condEmbeds)
+			condOut, err = runUNetStep(scaledIn, timestep, condEmbeds, condOut)
 			if err != nil {
 				return nil, fmt.Errorf("cond step: %w", err)
 			}
-			noisePred = make([]float32, len(noiseCond))
-			for i := range noisePred {
-				noisePred[i] = noiseUncond[i] + guidanceScale*(noiseCond[i]-noiseUncond[i])
+			cfgOut, err = applyClassifierFreeGuidanceInto(cfgOut, uncondOut, condOut, guidanceScale)
+			if err != nil {
+				return nil, err
 			}
+			noisePred = cfgOut
 		} else {
-			noisePred, err = runUNetStep(scaledLatents, timestep, condEmbeds)
+			condOut, err = runUNetStep(scaledIn, timestep, condEmbeds, condOut)
 			if err != nil {
 				return nil, fmt.Errorf("cond step: %w", err)
 			}
+			noisePred = condOut
 		}
 
-		latents = p.Sched.Step(noisePred, timestep, latents)
+		latents = p.Sched.StepInto(latents, noisePred, timestep, latents)
 	}
 
 	return latents, nil
@@ -520,6 +939,14 @@ func (p *Pipeline) runDiffusionSD15LCMWithBufs(ctx context.Context, bufs *ioBuff
 	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
 	timestepCond := getGuidanceScaleEmbedding(guidanceScale)
 
+	if err := copyTensorFloat32ToMem(bufs.inMems[2], bufs.inputsAttr[2], embeds); err != nil {
+		return nil, fmt.Errorf("LCM input embeddings: %w", err)
+	}
+	if err := copyTensorFloat32ToMem(bufs.inMems[3], bufs.inputsAttr[3], timestepCond); err != nil {
+		return nil, fmt.Errorf("LCM input timestep condition: %w", err)
+	}
+
+	var scaledIn, nhwcIn, rawOut, nchwOut []float32
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -532,42 +959,296 @@ func (p *Pipeline) runDiffusionSD15LCMWithBufs(ctx context.Context, bufs *ioBuff
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
 
-		sample := p.formatLatentForInput(p.Sched.ScaleModelInput(latents, timestep), bufs.inputsAttr[0], latentH, latentW)
-		copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], sample)
+		scaledIn = p.Sched.ScaleModelInputInto(scaledIn, latents, timestep)
+		sample, err := p.formatLatentForInputInto(nhwcIn, scaledIn, bufs.inputsAttr[0], latentH, latentW)
+		if err != nil {
+			return nil, err
+		}
+		if p.UNetInIsNHWC || bufs.inputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
+			nhwcIn = sample
+		}
+		if err := copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], sample); err != nil {
+			return nil, fmt.Errorf("LCM input sample: %w", err)
+		}
 		if err := writeTimestepToMem(bufs.inMems[1], bufs.inputsAttr[1], timestep); err != nil {
 			return nil, fmt.Errorf("LCM %w", err)
 		}
-		copyTensorFloat32ToMem(bufs.inMems[2], bufs.inputsAttr[2], embeds)
-		copyTensorFloat32ToMem(bufs.inMems[3], bufs.inputsAttr[3], timestepCond)
 
 		runtime.KeepAlive(sample)
-		runtime.KeepAlive(embeds)
-		runtime.KeepAlive(timestepCond)
 
-		outs, err := bufs.runAndReadOutputs()
+		rawOut, err = bufs.runAndReadFirstOutputInto(rawOut)
 		if err != nil {
 			return nil, fmt.Errorf("LCM unet %w", err)
 		}
-		if len(outs) == 0 {
-			return nil, fmt.Errorf("LCM unet returned no outputs")
-		}
 
-		modelOutput := p.formatLatentFromOutput(outs[0], bufs.outputsAttr[0], latentH, latentW)
-		latents = p.Sched.Step(modelOutput, timestep, latents)
+		modelOutput, err := p.formatLatentFromOutputInto(nchwOut, rawOut, bufs.outputsAttr[0], latentH, latentW)
+		if err != nil {
+			return nil, err
+		}
+		if bufs.outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
+			nchwOut = modelOutput
+		}
+		latents = p.Sched.StepInto(latents, modelOutput, timestep, latents)
 	}
 
 	return latents, nil
 }
 
-func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmbeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
+type sdxlUNetInputRole int
+
+const (
+	sdxlInputUnknown sdxlUNetInputRole = iota
+	sdxlInputSample
+	sdxlInputTimestep
+	sdxlInputEncoderHiddenStates
+	sdxlInputTimestepCond
+	sdxlInputTextEmbeds
+	sdxlInputTimeIDs
+)
+
+type sdxlUNetInputBinding struct {
+	sampleIdx              int
+	timestepIdx            int
+	encoderHiddenStatesIdx int
+	timestepCondIdx        int
+	textEmbedsIdx          int
+	timeIDsIdx             int
+}
+
+func normalizedTensorName(attr TensorAttr) string {
+	raw := attr.Name[:]
+	if idx := bytes.IndexByte(raw, 0); idx >= 0 {
+		raw = raw[:idx]
+	}
+	name := strings.ToLower(strings.TrimSpace(string(raw)))
+	return strings.TrimSuffix(name, ":0")
+}
+
+func tensorAttrElementCount(attr TensorAttr) uint64 {
+	if attr.NElems > 0 {
+		return uint64(attr.NElems)
+	}
+	if attr.NDims > 0 && attr.NDims <= RKNN_MAX_DIMS {
+		elems := uint64(1)
+		for i := uint32(0); i < attr.NDims; i++ {
+			d := uint64(attr.Dims[i])
+			if d == 0 {
+				elems = 0
+				break
+			}
+			next := elems * d
+			if next/d != elems {
+				elems = 0
+				break
+			}
+			elems = next
+		}
+		if elems > 0 {
+			return elems
+		}
+	}
+	if elemBytes, err := tensorElementByteSize(attr.Type); err == nil && attr.Size > 0 && uint64(attr.Size)%elemBytes == 0 {
+		return uint64(attr.Size) / elemBytes
+	}
+	return 0
+}
+
+func findUNetSampleInput(inputs []TensorAttr) (TensorAttr, bool) {
+	for _, attr := range inputs {
+		switch normalizedTensorName(attr) {
+		case "sample", "latent_sample", "x":
+			if attr.NDims == 4 {
+				return attr, true
+			}
+		}
+	}
+	for _, attr := range inputs {
+		if attr.NDims == 4 {
+			return attr, true
+		}
+	}
+	return TensorAttr{}, false
+}
+
+func classifySDXLInputByName(name string) sdxlUNetInputRole {
+	switch name {
+	case "sample", "latent_sample", "x":
+		return sdxlInputSample
+	case "timestep", "timesteps", "t":
+		return sdxlInputTimestep
+	case "encoder_hidden_states", "prompt_embeds":
+		return sdxlInputEncoderHiddenStates
+	case "timestep_cond":
+		return sdxlInputTimestepCond
+	case "text_embeds", "add_text_embeds", "added_cond_kwargs.text_embeds", "pooled_embeds":
+		return sdxlInputTextEmbeds
+	case "time_ids", "add_time_ids", "added_cond_kwargs.time_ids":
+		return sdxlInputTimeIDs
+	default:
+		return sdxlInputUnknown
+	}
+}
+
+func classifySDXLInputByShape(attr TensorAttr, latentElems, promptElems, timestepCondElems, timeIDsElems, pooledElems int) sdxlUNetInputRole {
+	elems := tensorAttrElementCount(attr)
+	if elems == 0 {
+		return sdxlInputUnknown
+	}
+	switch {
+	case attr.NDims == 4 && elems == uint64(latentElems):
+		return sdxlInputSample
+	case elems == 1:
+		return sdxlInputTimestep
+	case elems == uint64(promptElems):
+		return sdxlInputEncoderHiddenStates
+	case elems == uint64(timestepCondElems):
+		return sdxlInputTimestepCond
+	case elems == uint64(pooledElems):
+		return sdxlInputTextEmbeds
+	case elems == uint64(timeIDsElems):
+		return sdxlInputTimeIDs
+	default:
+		return sdxlInputUnknown
+	}
+}
+
+// resolveSDXLUNetInputs maps SDXL UNet inputs by tensor name with element-count fallback
+// so both 5-input exports (without timestep_cond) and 6-input exports bind reliably regardless of order.
+func resolveSDXLUNetInputs(inputsAttr []TensorAttr, latentElems, promptElems, timestepCondElems, timeIDsElems, pooledElems int) (sdxlUNetInputBinding, error) {
+	b := sdxlUNetInputBinding{
+		sampleIdx:              -1,
+		timestepIdx:            -1,
+		encoderHiddenStatesIdx: -1,
+		timestepCondIdx:        -1,
+		textEmbedsIdx:          -1,
+		timeIDsIdx:             -1,
+	}
+
+	assign := func(role sdxlUNetInputRole, idx int, name string) error {
+		var slot *int
+		var roleName string
+		switch role {
+		case sdxlInputSample:
+			slot, roleName = &b.sampleIdx, "sample"
+		case sdxlInputTimestep:
+			slot, roleName = &b.timestepIdx, "timestep"
+		case sdxlInputEncoderHiddenStates:
+			slot, roleName = &b.encoderHiddenStatesIdx, "encoder_hidden_states"
+		case sdxlInputTimestepCond:
+			slot, roleName = &b.timestepCondIdx, "timestep_cond"
+		case sdxlInputTextEmbeds:
+			slot, roleName = &b.textEmbedsIdx, "text_embeds"
+		case sdxlInputTimeIDs:
+			slot, roleName = &b.timeIDsIdx, "time_ids"
+		default:
+			return fmt.Errorf("unknown SDXL UNet input role for input %d (%q)", idx, name)
+		}
+		if *slot >= 0 {
+			return fmt.Errorf("duplicate SDXL UNet input for %s (indices %d and %d)", roleName, *slot, idx)
+		}
+		*slot = idx
+		return nil
+	}
+
+	roles := make([]sdxlUNetInputRole, len(inputsAttr))
+	for i, attr := range inputsAttr {
+		name := normalizedTensorName(attr)
+		role := classifySDXLInputByName(name)
+		if role != sdxlInputUnknown {
+			if err := assign(role, i, name); err != nil {
+				return sdxlUNetInputBinding{}, err
+			}
+			roles[i] = role
+		}
+	}
+
+	for i, attr := range inputsAttr {
+		if roles[i] != sdxlInputUnknown {
+			continue
+		}
+		name := normalizedTensorName(attr)
+		role := classifySDXLInputByShape(attr, latentElems, promptElems, timestepCondElems, timeIDsElems, pooledElems)
+		if role == sdxlInputUnknown {
+			return sdxlUNetInputBinding{}, fmt.Errorf("unrecognized SDXL UNet input %d (%q, elements=%d)", i, name, tensorAttrElementCount(attr))
+		}
+		if err := assign(role, i, name); err != nil {
+			return sdxlUNetInputBinding{}, err
+		}
+		roles[i] = role
+	}
+
+	var missing []string
+	if b.sampleIdx < 0 {
+		missing = append(missing, "sample")
+	}
+	if b.timestepIdx < 0 {
+		missing = append(missing, "timestep")
+	}
+	if b.encoderHiddenStatesIdx < 0 {
+		missing = append(missing, "encoder_hidden_states")
+	}
+	if b.textEmbedsIdx < 0 {
+		missing = append(missing, "text_embeds")
+	}
+	if b.timeIDsIdx < 0 {
+		missing = append(missing, "time_ids")
+	}
+	if len(missing) > 0 {
+		return sdxlUNetInputBinding{}, fmt.Errorf("SDXL UNet missing required input(s): %s", strings.Join(missing, ", "))
+	}
+
+	return b, nil
+}
+
+func applyClassifierFreeGuidance(uncond, cond []float32, guidanceScale float32) ([]float32, error) {
+	return applyClassifierFreeGuidanceInto(nil, uncond, cond, guidanceScale)
+}
+
+func applyClassifierFreeGuidanceInto(dst, uncond, cond []float32, guidanceScale float32) ([]float32, error) {
+	if len(uncond) != len(cond) {
+		return nil, fmt.Errorf("CFG output length mismatch: uncond=%d cond=%d", len(uncond), len(cond))
+	}
+	if cap(dst) < len(cond) {
+		dst = make([]float32, len(cond))
+	} else {
+		dst = dst[:len(cond)]
+	}
+	for i := range dst {
+		dst[i] = uncond[i] + guidanceScale*(cond[i]-uncond[i])
+	}
+	return dst, nil
+}
+
+func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmbeds, uncondPromptEmbeds, uncondPooledEmbeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
 	unet, err := p.openSubmodel("unet")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = unet.Close() }()
 
+	inputsAttr, outputsAttr, err := unet.QueryIO()
+	if err != nil {
+		return nil, err
+	}
+	if len(inputsAttr) == 0 {
+		return nil, fmt.Errorf("SDXL UNet has no inputs")
+	}
+	if len(outputsAttr) == 0 {
+		return nil, fmt.Errorf("SDXL UNet has no outputs")
+	}
+
 	latents, latentH, latentW := p.initLatents(seed)
 	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
+	useCFG := len(uncondPromptEmbeds) > 0 && len(uncondPooledEmbeds) > 0 && guidanceScale != 1.0
+	if useCFG {
+		if len(uncondPromptEmbeds) != len(promptEmbeds) {
+			return nil, fmt.Errorf("SDXL unconditional prompt embeddings length %d != conditional length %d", len(uncondPromptEmbeds), len(promptEmbeds))
+		}
+		if len(uncondPooledEmbeds) != len(pooledEmbeds) {
+			return nil, fmt.Errorf("SDXL unconditional pooled embeddings length %d != conditional length %d", len(uncondPooledEmbeds), len(pooledEmbeds))
+		}
+	}
+
 	timestepCond := getGuidanceScaleEmbedding(guidanceScale)
 	timeIDs := []float32{
 		float32(p.Height), float32(p.Width),
@@ -575,31 +1256,75 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 		float32(p.Height), float32(p.Width),
 	}
 
-	minSizes := map[int]uint32{
-		0: uint32(len(latents) * 4),
-		2: uint32(len(promptEmbeds) * 4),
-		3: uint32(len(timestepCond) * 4),
-		4: uint32(len(timeIDs) * 4),
-		5: uint32(len(pooledEmbeds) * 4),
+	binding, err := resolveSDXLUNetInputs(inputsAttr, len(latents), len(promptEmbeds), len(timestepCond), len(timeIDs), len(pooledEmbeds))
+	if err != nil {
+		return nil, err
 	}
 
-	bufs, err := allocIOBuffers(unet, minSizes)
+	minSizes := map[int]uint64{
+		binding.sampleIdx:              uint64(len(latents)),
+		binding.encoderHiddenStatesIdx: uint64(len(promptEmbeds)),
+		binding.textEmbedsIdx:          uint64(len(pooledEmbeds)),
+		binding.timeIDsIdx:             uint64(len(timeIDs)),
+	}
+	if binding.timestepCondIdx >= 0 {
+		minSizes[binding.timestepCondIdx] = uint64(len(timestepCond))
+	}
+
+	bufs, err := allocIOBuffersFromAttrs(unet, inputsAttr, outputsAttr, minSizes)
 	if err != nil {
 		return nil, err
 	}
 	defer bufs.free()
 
-	if len(bufs.inputsAttr) > 2 {
-		copyTensorFloat32ToMem(bufs.inMems[2], bufs.inputsAttr[2], promptEmbeds)
+	if binding.timestepCondIdx >= 0 {
+		if err := copyTensorFloat32ToMem(bufs.inMems[binding.timestepCondIdx], bufs.inputsAttr[binding.timestepCondIdx], timestepCond); err != nil {
+			return nil, fmt.Errorf("SDXL timestep condition: %w", err)
+		}
 	}
-	if len(bufs.inputsAttr) > 3 {
-		copyTensorFloat32ToMem(bufs.inMems[3], bufs.inputsAttr[3], timestepCond)
+	if err := copyTensorFloat32ToMem(bufs.inMems[binding.timeIDsIdx], bufs.inputsAttr[binding.timeIDsIdx], timeIDs); err != nil {
+		return nil, fmt.Errorf("SDXL time IDs: %w", err)
 	}
-	if len(bufs.inputsAttr) > 4 {
-		copyTensorFloat32ToMem(bufs.inMems[4], bufs.inputsAttr[4], timeIDs)
+	if !useCFG {
+		if err := copyTensorFloat32ToMem(bufs.inMems[binding.encoderHiddenStatesIdx], bufs.inputsAttr[binding.encoderHiddenStatesIdx], promptEmbeds); err != nil {
+			return nil, fmt.Errorf("SDXL prompt embeddings: %w", err)
+		}
+		if err := copyTensorFloat32ToMem(bufs.inMems[binding.textEmbedsIdx], bufs.inputsAttr[binding.textEmbedsIdx], pooledEmbeds); err != nil {
+			return nil, fmt.Errorf("SDXL pooled embeddings: %w", err)
+		}
 	}
-	if len(bufs.inputsAttr) > 5 {
-		copyTensorFloat32ToMem(bufs.inMems[5], bufs.inputsAttr[5], pooledEmbeds)
+
+	var scaledIn, nhwcIn, rawOut, uncondOut, condOut, cfgOut []float32
+	runSDXLStep := func(scaledLatents []float32, timestep int, embeds, pooled []float32, dst []float32) ([]float32, error) {
+		if err := copyTensorFloat32ToMem(bufs.inMems[binding.sampleIdx], bufs.inputsAttr[binding.sampleIdx], scaledLatents); err != nil {
+			return nil, fmt.Errorf("SDXL input sample: %w", err)
+		}
+		if err := writeTimestepToMem(bufs.inMems[binding.timestepIdx], bufs.inputsAttr[binding.timestepIdx], timestep); err != nil {
+			return nil, fmt.Errorf("SDXL %w", err)
+		}
+		if useCFG {
+			if err := copyTensorFloat32ToMem(bufs.inMems[binding.encoderHiddenStatesIdx], bufs.inputsAttr[binding.encoderHiddenStatesIdx], embeds); err != nil {
+				return nil, fmt.Errorf("SDXL prompt embeddings: %w", err)
+			}
+			if err := copyTensorFloat32ToMem(bufs.inMems[binding.textEmbedsIdx], bufs.inputsAttr[binding.textEmbedsIdx], pooled); err != nil {
+				return nil, fmt.Errorf("SDXL pooled embeddings: %w", err)
+			}
+		}
+
+		runtime.KeepAlive(scaledLatents)
+
+		var outSlice []float32
+		if bufs.outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
+			rawOut, err = bufs.runAndReadFirstOutputInto(rawOut)
+			outSlice = rawOut
+		} else {
+			dst, err = bufs.runAndReadFirstOutputInto(dst)
+			outSlice = dst
+		}
+		if err != nil {
+			return nil, fmt.Errorf("SDXL unet %w", err)
+		}
+		return p.formatLatentFromOutputInto(dst, outSlice, bufs.outputsAttr[0], latentH, latentW)
 	}
 
 	for {
@@ -614,36 +1339,51 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
 
-		scaledLatents := p.formatLatentForInput(p.Sched.ScaleModelInput(latents, timestep), bufs.inputsAttr[0], latentH, latentW)
-		copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], scaledLatents)
-		if len(bufs.inputsAttr) > 1 {
-			if err := writeTimestepToMem(bufs.inMems[1], bufs.inputsAttr[1], timestep); err != nil {
-				return nil, fmt.Errorf("SDXL %w", err)
-			}
-		}
-
-		runtime.KeepAlive(scaledLatents)
-		runtime.KeepAlive(promptEmbeds)
-		runtime.KeepAlive(timestepCond)
-		runtime.KeepAlive(timeIDs)
-		runtime.KeepAlive(pooledEmbeds)
-
-		outs, err := bufs.runAndReadOutputs()
+		scaledIn = p.Sched.ScaleModelInputInto(scaledIn, latents, timestep)
+		scaledLatents, err := p.formatLatentForInputInto(nhwcIn, scaledIn, bufs.inputsAttr[binding.sampleIdx], latentH, latentW)
 		if err != nil {
-			return nil, fmt.Errorf("SDXL unet %w", err)
+			return nil, err
 		}
-		if len(outs) == 0 {
-			return nil, fmt.Errorf("SDXL unet returned no outputs")
+		if p.UNetInIsNHWC || bufs.inputsAttr[binding.sampleIdx].Fmt == RKNN_TENSOR_NHWC {
+			nhwcIn = scaledLatents
 		}
 
-		outData := p.formatLatentFromOutput(outs[0], bufs.outputsAttr[0], latentH, latentW)
-		latents = p.Sched.Step(outData, timestep, latents)
+		var outData []float32
+		if useCFG {
+			uncondOut, err = runSDXLStep(scaledLatents, timestep, uncondPromptEmbeds, uncondPooledEmbeds, uncondOut)
+			if err != nil {
+				return nil, fmt.Errorf("uncond step: %w", err)
+			}
+			condOut, err = runSDXLStep(scaledLatents, timestep, promptEmbeds, pooledEmbeds, condOut)
+			if err != nil {
+				return nil, fmt.Errorf("cond step: %w", err)
+			}
+			cfgOut, err = applyClassifierFreeGuidanceInto(cfgOut, uncondOut, condOut, guidanceScale)
+			if err != nil {
+				return nil, err
+			}
+			outData = cfgOut
+		} else {
+			condOut, err = runSDXLStep(scaledLatents, timestep, promptEmbeds, pooledEmbeds, condOut)
+			if err != nil {
+				return nil, err
+			}
+			outData = condOut
+		}
+		latents = p.Sched.StepInto(latents, outData, timestep, latents)
 	}
 
 	return latents, nil
 }
 
 func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
+	latentH, latentW := p.Height/8, p.Width/8
+	if err := validateLatentSize(latents, latentH, latentW); err != nil {
+		return nil, fmt.Errorf("VAE input: %w", err)
+	}
+	if p.Width <= 0 || p.Height <= 0 {
+		return nil, fmt.Errorf("VAE decode failed: invalid image dimensions %dx%d", p.Width, p.Height)
+	}
 	vae, err := p.openSubmodel("vae_decoder")
 	if err != nil {
 		return nil, fmt.Errorf("VAE decode failed: %w", err)
@@ -654,118 +1394,153 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 	if scaleFactor == 0 {
 		scaleFactor = sdxlVAEScaleFactor
 	}
+	invScale := float32(1.0) / scaleFactor
 
 	scaled := make([]float32, len(latents))
-	for i, v := range latents {
-		scaled[i] = v / scaleFactor
-	}
-
-	latentH, latentW := p.Height/8, p.Width/8
 	if p.VAEInIsNHWC {
-		scaled = nchwToNHWC4(scaled, latentH, latentW)
+		plane := latentH * latentW
+		for hw := 0; hw < plane; hw++ {
+			dst := hw * 4
+			scaled[dst+0] = latents[0*plane+hw] * invScale
+			scaled[dst+1] = latents[1*plane+hw] * invScale
+			scaled[dst+2] = latents[2*plane+hw] * invScale
+			scaled[dst+3] = latents[3*plane+hw] * invScale
+		}
+	} else {
+		for i, v := range latents {
+			scaled[i] = v * invScale
+		}
 	}
 
-	bufs, err := allocIOBuffers(vae, map[int]uint32{0: uint32(len(scaled) * 4)})
+	bufs, err := allocIOBuffers(vae, map[int]uint64{0: uint64(len(scaled))})
 	if err != nil {
 		return nil, fmt.Errorf("VAE decode failed: %w", err)
 	}
 	defer bufs.free()
 
-	if len(bufs.inputsAttr) > 0 {
-		copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], scaled)
+	if len(bufs.inputsAttr) == 0 {
+		return nil, fmt.Errorf("VAE decode failed: decoder has no inputs")
+	}
+	if len(bufs.outputsAttr) == 0 {
+		return nil, fmt.Errorf("VAE decode failed: decoder has no outputs")
+	}
+	if err := copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], scaled); err != nil {
+		return nil, fmt.Errorf("VAE decode failed: input latents: %w", err)
 	}
 	runtime.KeepAlive(scaled)
 
-	outs, err := bufs.runAndReadOutputs()
-	if err != nil {
+	if err := bufs.runOnly(); err != nil {
 		return nil, fmt.Errorf("VAE decode failed: %w", err)
 	}
-	if len(outs) == 0 {
-		return nil, fmt.Errorf("VAE decode failed: decoder returned no outputs")
-	}
-	pixels := outs[0]
-
-	img := image.NewRGBA(image.Rect(0, 0, p.Width, p.Height))
-	planeSize := p.Width * p.Height
-
-	toUint8 := func(v float32) uint8 {
-		clamped := math.Max(0, math.Min(1, float64(v*0.5+0.5)))
-		return uint8(math.Round(clamped * 255.0))
-	}
-
-	for y := 0; y < p.Height; y++ {
-		for x := 0; x < p.Width; x++ {
-			idx := y*p.Width + x
-			var r, g, b float32
-			if p.VAEIsNHWC {
-				r = pixels[idx*3+0]
-				g = pixels[idx*3+1]
-				b = pixels[idx*3+2]
-			} else {
-				r = pixels[0*planeSize+idx]
-				g = pixels[1*planeSize+idx]
-				b = pixels[2*planeSize+idx]
-			}
-			img.SetRGBA(x, y, color.RGBA{R: toUint8(r), G: toUint8(g), B: toUint8(b), A: 255})
-		}
+	img, err := tensorMemToRGBA(bufs.outMems[0], bufs.outputsAttr[0], p.Width, p.Height, p.VAEIsNHWC)
+	if err != nil {
+		return nil, fmt.Errorf("VAE decode failed: %w", err)
 	}
 	return img, nil
 }
 
-func copyInt64ToMem(mem *TensorMem, src []int64) {
-	if len(src) == 0 || mem == nil || mem.VirtAddr == nil {
-		return
+func validateInputTensorBuffer(mem *TensorMem, attr TensorAttr, elements, elementBytes uint64) error {
+	if mem == nil || mem.VirtAddr == nil {
+		return fmt.Errorf("tensor %d has no bound input memory", attr.Index)
 	}
-	maxElems := int(mem.Size) / 8
-	n := len(src)
-	if maxElems > 0 && n > maxElems {
-		n = maxElems
+	if elementBytes == 0 {
+		return fmt.Errorf("tensor %d has invalid element byte size 0", attr.Index)
 	}
-	dest := unsafe.Slice((*int64)(mem.VirtAddr), n)
-	copy(dest, src[:n])
+	if elements == 0 {
+		return fmt.Errorf("tensor %d input must not be empty", attr.Index)
+	}
+	sourceBytes := elements * elementBytes
+	if sourceBytes/elementBytes != elements {
+		return fmt.Errorf("tensor %d input size overflows (%d elements)", attr.Index, elements)
+	}
+	if mem.Size == 0 || uint64(mem.Size)%elementBytes != 0 {
+		return fmt.Errorf("tensor %d has invalid input buffer size %d bytes for %d-byte elements", attr.Index, mem.Size, elementBytes)
+	}
+	if attr.Size > 0 && uint64(attr.Size)%elementBytes != 0 {
+		return fmt.Errorf("tensor %d reports invalid size %d bytes for %d-byte elements", attr.Index, attr.Size, elementBytes)
+	}
+	if attr.Size > mem.Size {
+		return fmt.Errorf("tensor %d reports size %d bytes, larger than its %d-byte input buffer", attr.Index, attr.Size, mem.Size)
+	}
+	if sourceBytes > uint64(mem.Size) {
+		return fmt.Errorf("tensor %d input has %d elements (%d bytes), exceeding its %d-byte buffer (reported tensor size %d)", attr.Index, elements, sourceBytes, mem.Size, attr.Size)
+	}
+	if attr.Size > 0 && sourceBytes > uint64(attr.Size) {
+		return fmt.Errorf("tensor %d input has %d elements (%d bytes), exceeding reported tensor size %d bytes", attr.Index, elements, sourceBytes, attr.Size)
+	}
+	if attr.NElems > 0 {
+		if elements != uint64(attr.NElems) {
+			return fmt.Errorf("tensor %d input has %d elements, but tensor expects %d elements", attr.Index, elements, attr.NElems)
+		}
+	} else if attr.Size > 0 {
+		if sourceBytes != uint64(attr.Size) {
+			return fmt.Errorf("tensor %d input has %d elements (%d bytes), but tensor size is %d bytes (buffer %d bytes)", attr.Index, elements, sourceBytes, attr.Size, mem.Size)
+		}
+	} else if sourceBytes != uint64(mem.Size) {
+		return fmt.Errorf("tensor %d input has %d elements (%d bytes), but its buffer is %d bytes", attr.Index, elements, sourceBytes, mem.Size)
+	}
+	return nil
 }
 
-func copyInt32ToMem(mem *TensorMem, src []int32) {
-	if len(src) == 0 || mem == nil || mem.VirtAddr == nil {
-		return
+func copyInt64ToMem(mem *TensorMem, attr TensorAttr, src []int64) error {
+	if attr.Type != RKNN_TENSOR_INT64 {
+		return fmt.Errorf("tensor %d has type %d; expected int64", attr.Index, attr.Type)
 	}
-	maxElems := int(mem.Size) / 4
-	n := len(src)
-	if maxElems > 0 && n > maxElems {
-		n = maxElems
+	if err := validateInputTensorBuffer(mem, attr, uint64(len(src)), 8); err != nil {
+		return err
 	}
-	dest := unsafe.Slice((*int32)(mem.VirtAddr), n)
-	copy(dest, src[:n])
+	dest := unsafe.Slice((*int64)(mem.VirtAddr), len(src))
+	copy(dest, src)
+	return nil
 }
 
-func copyTensorFloat32ToMem(mem *TensorMem, attr TensorAttr, src []float32) {
-	if len(src) == 0 || mem == nil || mem.VirtAddr == nil {
-		return
+func copyInt32ToMem(mem *TensorMem, attr TensorAttr, src []int32) error {
+	if attr.Type != RKNN_TENSOR_INT32 {
+		return fmt.Errorf("tensor %d has type %d; expected int32", attr.Index, attr.Type)
+	}
+	if err := validateInputTensorBuffer(mem, attr, uint64(len(src)), 4); err != nil {
+		return err
+	}
+	dest := unsafe.Slice((*int32)(mem.VirtAddr), len(src))
+	copy(dest, src)
+	return nil
+}
+
+func copyTensorFloat32ToMem(mem *TensorMem, attr TensorAttr, src []float32) error {
+	var elementBytes uint64
+	switch attr.Type {
+	case RKNN_TENSOR_FLOAT16:
+		elementBytes = 2
+	case RKNN_TENSOR_FLOAT32:
+		elementBytes = 4
+	default:
+		return fmt.Errorf("tensor %d has unsupported float input type %d", attr.Index, attr.Type)
+	}
+	if err := validateInputTensorBuffer(mem, attr, uint64(len(src)), elementBytes); err != nil {
+		return err
 	}
 	if attr.Type == RKNN_TENSOR_FLOAT16 {
-		maxElems := int(mem.Size) / 2
-		n := len(src)
-		if maxElems > 0 && n > maxElems {
-			n = maxElems
-		}
-		dest := unsafe.Slice((*uint16)(mem.VirtAddr), n)
-		for i := 0; i < n; i++ {
+		dest := unsafe.Slice((*uint16)(mem.VirtAddr), len(src))
+		for i := range src {
 			dest[i] = float32ToFloat16(src[i])
 		}
-		return
+		return nil
 	}
-	maxElems := int(mem.Size) / 4
-	n := len(src)
-	if maxElems > 0 && n > maxElems {
-		n = maxElems
-	}
-	dest := unsafe.Slice((*float32)(mem.VirtAddr), n)
-	copy(dest, src[:n])
+	dest := unsafe.Slice((*float32)(mem.VirtAddr), len(src))
+	copy(dest, src)
+	return nil
 }
 
 func tensorMemToFloat32(mem *TensorMem, attr TensorAttr) ([]float32, error) {
+	return tensorMemToFloat32Into(nil, mem, attr)
+}
+
+func tensorMemToFloat32Into(dst []float32, mem *TensorMem, attr TensorAttr) ([]float32, error) {
 	if mem == nil || mem.VirtAddr == nil {
 		return nil, fmt.Errorf("tensor %d has no bound memory", attr.Index)
+	}
+	if attr.Size == 0 || attr.Size > mem.Size {
+		return nil, fmt.Errorf("tensor %d reports output size %d bytes, but its buffer is %d bytes", attr.Index, attr.Size, mem.Size)
 	}
 	switch attr.Type {
 	case RKNN_TENSOR_FLOAT16:
@@ -774,20 +1549,117 @@ func tensorMemToFloat32(mem *TensorMem, attr TensorAttr) ([]float32, error) {
 		}
 		n := int(attr.Size / 2)
 		src := unsafe.Slice((*uint16)(mem.VirtAddr), n)
-		out := make([]float32, n)
-		for i, v := range src {
-			out[i] = float16ToFloat32(v)
+		if cap(dst) < n {
+			dst = make([]float32, n)
+		} else {
+			dst = dst[:n]
 		}
-		return out, nil
+		for i, v := range src {
+			dst[i] = float16ToFloat32(v)
+		}
+		return dst, nil
 	case RKNN_TENSOR_FLOAT32:
 		if attr.Size%4 != 0 {
 			return nil, fmt.Errorf("tensor %d has invalid float32 byte size %d", attr.Index, attr.Size)
 		}
 		n := int(attr.Size / 4)
 		src := unsafe.Slice((*float32)(mem.VirtAddr), n)
-		out := make([]float32, n)
-		copy(out, src)
-		return out, nil
+		if cap(dst) < n {
+			dst = make([]float32, n)
+		} else {
+			dst = dst[:n]
+		}
+		copy(dst, src)
+		return dst, nil
+	default:
+		return nil, fmt.Errorf("unsupported output tensor type %d for tensor %d", attr.Type, attr.Index)
+	}
+}
+
+func floatToUint8(v float32) uint8 {
+	x := float64(v)*127.5 + 127.5
+	if !(x > 0) {
+		return 0
+	}
+	if x >= 255 {
+		return 255
+	}
+	return uint8(math.Round(x))
+}
+
+func tensorMemToRGBA(mem *TensorMem, attr TensorAttr, width, height int, isNHWC bool) (*image.RGBA, error) {
+	if mem == nil || mem.VirtAddr == nil {
+		return nil, fmt.Errorf("tensor %d has no bound memory", attr.Index)
+	}
+	if width <= 0 || height <= 0 {
+		return nil, fmt.Errorf("invalid image dimensions %dx%d", width, height)
+	}
+	if attr.Size == 0 || attr.Size > mem.Size {
+		return nil, fmt.Errorf("tensor %d reports output size %d bytes, but its buffer is %d bytes", attr.Index, attr.Size, mem.Size)
+	}
+
+	planeSize := width * height
+	wantElems := planeSize * 3
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	pix := img.Pix
+
+	switch attr.Type {
+	case RKNN_TENSOR_FLOAT16:
+		if attr.Size%2 != 0 {
+			return nil, fmt.Errorf("tensor %d has invalid float16 byte size %d", attr.Index, attr.Size)
+		}
+		n := int(attr.Size / 2)
+		if n != wantElems {
+			return nil, fmt.Errorf("output tensor has %d values, expected %d for RGB image %dx%d", n, wantElems, width, height)
+		}
+		src := unsafe.Slice((*uint16)(mem.VirtAddr), n)
+		if isNHWC {
+			for idx := 0; idx < planeSize; idx++ {
+				srcOff := idx * 3
+				dstOff := idx * 4
+				pix[dstOff+0] = floatToUint8(float16ToFloat32(src[srcOff+0]))
+				pix[dstOff+1] = floatToUint8(float16ToFloat32(src[srcOff+1]))
+				pix[dstOff+2] = floatToUint8(float16ToFloat32(src[srcOff+2]))
+				pix[dstOff+3] = 255
+			}
+		} else {
+			for idx := 0; idx < planeSize; idx++ {
+				dstOff := idx * 4
+				pix[dstOff+0] = floatToUint8(float16ToFloat32(src[idx]))
+				pix[dstOff+1] = floatToUint8(float16ToFloat32(src[planeSize+idx]))
+				pix[dstOff+2] = floatToUint8(float16ToFloat32(src[2*planeSize+idx]))
+				pix[dstOff+3] = 255
+			}
+		}
+		return img, nil
+	case RKNN_TENSOR_FLOAT32:
+		if attr.Size%4 != 0 {
+			return nil, fmt.Errorf("tensor %d has invalid float32 byte size %d", attr.Index, attr.Size)
+		}
+		n := int(attr.Size / 4)
+		if n != wantElems {
+			return nil, fmt.Errorf("output tensor has %d values, expected %d for RGB image %dx%d", n, wantElems, width, height)
+		}
+		src := unsafe.Slice((*float32)(mem.VirtAddr), n)
+		if isNHWC {
+			for idx := 0; idx < planeSize; idx++ {
+				srcOff := idx * 3
+				dstOff := idx * 4
+				pix[dstOff+0] = floatToUint8(src[srcOff+0])
+				pix[dstOff+1] = floatToUint8(src[srcOff+1])
+				pix[dstOff+2] = floatToUint8(src[srcOff+2])
+				pix[dstOff+3] = 255
+			}
+		} else {
+			for idx := 0; idx < planeSize; idx++ {
+				dstOff := idx * 4
+				pix[dstOff+0] = floatToUint8(src[idx])
+				pix[dstOff+1] = floatToUint8(src[planeSize+idx])
+				pix[dstOff+2] = floatToUint8(src[2*planeSize+idx])
+				pix[dstOff+3] = 255
+			}
+		}
+		return img, nil
 	default:
 		return nil, fmt.Errorf("unsupported output tensor type %d for tensor %d", attr.Type, attr.Index)
 	}
@@ -803,7 +1675,7 @@ func float16ToFloat32(h uint16) float32 {
 		if mant == 0 {
 			fbits = sign << 31
 		} else {
-			exp = 127 - 15 - 1
+			exp = 127 - 15 + 1
 			for (mant & 0x400) == 0 {
 				mant <<= 1
 				exp--
@@ -822,27 +1694,43 @@ func float16ToFloat32(h uint16) float32 {
 func float32ToFloat16(f float32) uint16 {
 	bits := math.Float32bits(f)
 	sign := uint16((bits >> 16) & 0x8000)
-	exp := int((bits>>23)&0xff) - 127 + 15
+	rawExp := int((bits >> 23) & 0xff)
 	mant := bits & 0x7fffff
 
-	if exp <= 0 {
-		if exp < -10 {
-			return sign
-		}
-		mant = (mant | 0x800000) >> uint(1-exp)
-		return sign | uint16((mant+0x1000)>>13)
-	}
-	if exp >= 31 {
-		if exp == 128 && mant != 0 {
+	if rawExp == 0xff {
+		if mant != 0 {
 			return sign | 0x7e00 | uint16(mant>>13)
 		}
 		return sign | 0x7c00
 	}
-	return sign | uint16(exp<<10) | uint16((mant+0x1000)>>13)
+
+	exp := rawExp - 127 + 15
+	if exp <= 0 {
+		if exp < -10 {
+			return sign
+		}
+		mant |= 0x800000
+		shift := uint(14 - exp)
+		rounded := (mant + ((uint32(1) << (shift - 1)) - 1) + ((mant >> shift) & 1)) >> shift
+		return sign | uint16(rounded)
+	}
+	if exp >= 31 {
+		return sign | 0x7c00
+	}
+	roundedMant := (mant + 0x0fff + ((mant >> 13) & 1)) >> 13
+	return sign | uint16((exp<<10)+int(roundedMant))
 }
 
 func nchwToNHWC4(nchw []float32, h, w int) []float32 {
-	nhwc := make([]float32, len(nchw))
+	return nchwToNHWC4Into(nil, nchw, h, w)
+}
+
+func nchwToNHWC4Into(nhwc, nchw []float32, h, w int) []float32 {
+	if cap(nhwc) < len(nchw) {
+		nhwc = make([]float32, len(nchw))
+	} else {
+		nhwc = nhwc[:len(nchw)]
+	}
 	plane := h * w
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -858,7 +1746,15 @@ func nchwToNHWC4(nchw []float32, h, w int) []float32 {
 }
 
 func nhwcToNCHW4(nhwc []float32, h, w int) []float32 {
-	nchw := make([]float32, len(nhwc))
+	return nhwcToNCHW4Into(nil, nhwc, h, w)
+}
+
+func nhwcToNCHW4Into(nchw, nhwc []float32, h, w int) []float32 {
+	if cap(nchw) < len(nhwc) {
+		nchw = make([]float32, len(nhwc))
+	} else {
+		nchw = nchw[:len(nhwc)]
+	}
 	plane := h * w
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -881,8 +1777,11 @@ func (p *Pipeline) DefaultSteps() int {
 }
 
 func (p *Pipeline) EffectiveSteps(s int) int {
-	if s <= 0 || s > 30 {
+	if s <= 0 {
 		return p.DefaultSteps()
+	}
+	if s > 30 {
+		return 30
 	}
 	return s
 }
@@ -895,14 +1794,17 @@ func (p *Pipeline) DefaultGuidance() float32 {
 }
 
 func (p *Pipeline) EffectiveGuidance(g float32) float32 {
-	if g == 0 {
+	if math.IsNaN(float64(g)) || g == 0 {
 		return p.DefaultGuidance()
 	}
 	if g < 1.0 {
 		return 1.0
 	}
-	if p.UseCFG && g > 15.0 {
-		return 15.0
+	if p.UseCFG {
+		if g > 15.0 {
+			return 15.0
+		}
+		return g
 	}
 	if g > 2.0 {
 		return 2.0
@@ -914,13 +1816,12 @@ func getGuidanceScaleEmbedding(guidanceScale float32) []float32 {
 	const halfDim = 128
 	w := (guidanceScale - 1.0) * 1000.0
 	emb := make([]float32, 256)
-	logStep := math.Log(10000.0) / float64(halfDim)
+	logStep := math.Log(10000.0) / float64(halfDim-1)
 	for i := 0; i < halfDim; i++ {
 		freq := math.Exp(-float64(i) * logStep)
 		angle := float64(w) * freq
-		emb[i] = float32(math.Cos(angle))
-		emb[i+halfDim] = float32(math.Sin(angle))
+		emb[i] = float32(math.Sin(angle))
+		emb[i+halfDim] = float32(math.Cos(angle))
 	}
 	return emb
 }
-

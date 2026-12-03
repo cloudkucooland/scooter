@@ -80,6 +80,7 @@ func generateImageFile(ctx context.Context, modelDir, prompt, negativePrompt, ou
 
 	steps = pipe.EffectiveSteps(steps)
 	guidanceScale = pipe.EffectiveGuidance(guidanceScale)
+	pipe.GuidanceScale = guidanceScale
 
 	neg := strings.TrimSpace(negativePrompt)
 	if strings.EqualFold(neg, "none") {

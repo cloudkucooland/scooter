@@ -39,7 +39,7 @@ func TestCABIStructLayouts(t *testing.T) {
 
 func TestSchedulerMath(t *testing.T) {
 	lcm := NewScheduler(4, "lcm")
-	wantSteps := []int{999, 679, 339, 19}
+	wantSteps := []int{999, 759, 499, 259}
 	for i, want := range wantSteps {
 		got, ok := lcm.NextTimestep()
 		if !ok || got != want {
@@ -56,6 +56,16 @@ func TestSchedulerMath(t *testing.T) {
 	}
 	if _, ok := lcm.NextTimestep(); ok {
 		t.Error("expected NextTimestep to return false after 4 steps")
+	}
+}
+
+func TestLCMSchedulerDefaultStepSchedule(t *testing.T) {
+	lcm := NewScheduler(5, "lcm")
+	wantSteps := []int{999, 799, 599, 399, 199}
+	for i, want := range wantSteps {
+		if got := lcm.Timesteps[i]; got != want {
+			t.Errorf("step %d = %d, want %d", i, got, want)
+		}
 	}
 }
 
