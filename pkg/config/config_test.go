@@ -29,6 +29,12 @@ func TestConfigPrecedenceAndGetters(t *testing.T) {
 	if enabled := GetRKLLMCacheEnabled(); enabled != false {
 		t.Errorf("Expected RKLLMCacheEnabled to be false, got %v", enabled)
 	}
+
+	t.Setenv("RKLLM_ENABLE_THINKING", "true")
+	ReloadConfig()
+	if enabled := GetRKLLMEnableThinking(); enabled != true {
+		t.Errorf("Expected RKLLMEnableThinking to be true, got %v", enabled)
+	}
 }
 
 func TestDefaultConfigValues(t *testing.T) {

@@ -712,8 +712,9 @@ func StreamRKLLM(ctx context.Context, modelName string, history []Message, chann
 	defer runtime.KeepAlive(promptSlice)
 
 	input := RKLLMInput{
-		InputType:   RKLLM_INPUT_PROMPT,
-		PromptInput: promptPtr,
+		EnableThinking: config.GetRKLLMEnableThinking(),
+		InputType:      RKLLM_INPUT_PROMPT,
+		PromptInput:    promptPtr,
 	}
 
 	if ret := runFn(handle, &input, &inferParams, nil); ret != 0 {
@@ -765,8 +766,9 @@ func RunRKLLMSummary(modelName string, messages []Message) (string, error) {
 	}
 
 	input := RKLLMInput{
-		InputType:   RKLLM_INPUT_PROMPT,
-		PromptInput: promptPtr,
+		EnableThinking: config.GetRKLLMEnableThinking(),
+		InputType:      RKLLM_INPUT_PROMPT,
+		PromptInput:    promptPtr,
 	}
 
 	if ret := runFn(handle, &input, &inferParams, nil); ret != 0 {
@@ -872,8 +874,9 @@ func createSystemPromptCache(
 	defer runtime.KeepAlive(promptSlice)
 
 	input := RKLLMInput{
-		InputType:   RKLLM_INPUT_PROMPT,
-		PromptInput: promptPtr,
+		EnableThinking: config.GetRKLLMEnableThinking(),
+		InputType:      RKLLM_INPUT_PROMPT,
+		PromptInput:    promptPtr,
 	}
 
 	ret := runFn(handle, &input, &inferParams, nil)

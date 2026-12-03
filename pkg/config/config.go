@@ -23,6 +23,7 @@ type Config struct {
 	RKLLMLib               string `json:"rkllm_lib"`
 	RKLLMCacheEnabled      bool   `json:"rkllm_cache_enabled"`
 	RKLLMCachePath         string `json:"rkllm_cache_path"`
+	RKLLMEnableThinking    bool   `json:"rkllm_enable_thinking"`
 	DefaultRKNNModel       string `json:"default_rknn_model"`
 	DefaultRKNNVisionModel string `json:"default_rknn_vision_model"`
 	RKNNModelsDir          string `json:"rknn_models_dir"`
@@ -320,6 +321,16 @@ func GetRKLLMCacheEnabled() bool {
 		return true
 	}
 	return LoadConfig().RKLLMCacheEnabled
+}
+
+func GetRKLLMEnableThinking() bool {
+	if os.Getenv("RKLLM_ENABLE_THINKING") == "false" || os.Getenv("SCOOTER_RKLLM_ENABLE_THINKING") == "false" {
+		return false
+	}
+	if os.Getenv("RKLLM_ENABLE_THINKING") == "true" || os.Getenv("SCOOTER_RKLLM_ENABLE_THINKING") == "true" {
+		return true
+	}
+	return LoadConfig().RKLLMEnableThinking
 }
 
 func GetRKLLMCachePath() string {

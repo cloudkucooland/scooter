@@ -455,6 +455,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 - /cleartasks: Clear and reset active task checklist
 - /disablecache: Disable prompt caching and remove cache files
 - /enablecache: Enable prompt caching for the next request
+- /thinking [on|off]: Enable or disable model thinking mode
 
 - /file <path>: Load a local file into the conversation
 
@@ -499,6 +500,45 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		m.chatHistory = append(m.chatHistory, Message{
 			Role:    "system",
 			Content: "Prompt caching enabled (`rkllm_cache_enabled` set to true); the cache will be built for the current system prompt on the next request.",
+		})
+		m.refreshViewport()
+		return nil
+	}
+
+	if strings.HasPrefix(input, "/thinking") {
+		arg := strings.TrimSpace(strings.TrimPrefix(input, "/thinking"))
+		cfg := config.LoadConfig()
+		var enabled bool
+		if arg == "on" || arg == "true" {
+			enabled = true
+		} else if arg == "off" || arg == "false" {
+			enabled = false
+		} else {
+			if arg == "" {
+				enabled = !config.GetRKLLMEnableThinking()
+			} else {
+				m.chatHistory = append(m.chatHistory, Message{
+					Role:    "system",
+					Content: "Usage: /thinking [on|off]",
+				})
+				m.refreshViewport()
+				return nil
+			}
+		}
+		cfg.RKLLMEnableThinking = enabled
+		_ = config.SaveConfig(cfg)
+		if enabled {
+			_ = os.Setenv("RKLLM_ENABLE_THINKING", "true")
+		} else {
+			_ = os.Setenv("RKLLM_ENABLE_THINKING", "false")
+		}
+		statusStr := "disabled"
+		if enabled {
+			statusStr = "enabled"
+		}
+		m.chatHistory = append(m.chatHistory, Message{
+			Role:    "system",
+			Content: fmt.Sprintf("Model thinking mode %s (`rkllm_enable_thinking` set to %v).", statusStr, enabled),
 		})
 		m.refreshViewport()
 		return nil
