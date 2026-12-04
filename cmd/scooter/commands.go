@@ -7,7 +7,7 @@ import (
 	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func compressHistoryCmd(modelName string, history []Message, force bool, generation uint64) tea.Cmd {

@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
+	"image"
 	"image/png"
+	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -37,6 +42,184 @@ func getCLIPTokenizer(modelDir string) (*rknn.Tokenizer, error) {
 	sharedCLIPTok = tok
 	sharedCLIPTokDir = modelDir
 	return tok, nil
+}
+
+func writePNGTextChunk(w io.Writer, keyword, text string) error {
+	dataLen := len(keyword) + 1 + len(text)
+	buf := make([]byte, 4+4+dataLen+4)
+
+	binary.BigEndian.PutUint32(buf[0:4], uint32(dataLen))
+	copy(buf[4:8], "tEXt")
+	copy(buf[8:], keyword)
+	buf[8+len(keyword)] = 0
+	copy(buf[8+len(keyword)+1:], text)
+
+	crc := crc32.ChecksumIEEE(buf[4 : 8+dataLen])
+	binary.BigEndian.PutUint32(buf[8+dataLen:12+dataLen], crc)
+
+	_, err := w.Write(buf)
+	return err
+}
+
+func encodePNGWithMetadata(w io.Writer, img image.Image, prompt, negativePrompt string, steps int, seed int64, guidanceScale float32) error {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return err
+	}
+
+	data := buf.Bytes()
+	if len(data) < 8 {
+		return fmt.Errorf("invalid PNG data: too short")
+	}
+
+	signature := []byte{137, 80, 78, 71, 13, 10, 26, 10}
+	for i := 0; i < 8; i++ {
+		if data[i] != signature[i] {
+			return fmt.Errorf("invalid PNG signature")
+		}
+	}
+
+	if _, err := w.Write(signature); err != nil {
+		return err
+	}
+
+	pos := 8
+	hasWrittenMetadata := false
+
+	writeMetadataChunks := func() error {
+		if hasWrittenMetadata {
+			return nil
+		}
+		hasWrittenMetadata = true
+
+		neg := negativePrompt
+		if neg == "" {
+			neg = "none"
+		}
+
+		if err := writePNGTextChunk(w, "prompt", prompt); err != nil {
+			return err
+		}
+		if err := writePNGTextChunk(w, "negative_prompt", neg); err != nil {
+			return err
+		}
+		if err := writePNGTextChunk(w, "negative-prompt", neg); err != nil {
+			return err
+		}
+		if err := writePNGTextChunk(w, "steps", fmt.Sprintf("%d", steps)); err != nil {
+			return err
+		}
+		if err := writePNGTextChunk(w, "guidance", fmt.Sprintf("%f", guidanceScale)); err != nil {
+			return err
+		}
+		if err := writePNGTextChunk(w, "seed", fmt.Sprintf("%d", seed)); err != nil {
+			return err
+		}
+
+		var sb strings.Builder
+		sb.WriteString(prompt)
+		sb.WriteString("\n")
+		if negativePrompt != "" && !strings.EqualFold(negativePrompt, "none") {
+			sb.WriteString(fmt.Sprintf("Negative prompt: %s\n", negativePrompt))
+		}
+		sb.WriteString(fmt.Sprintf("Steps: %d, Guidance: %.1f, Seed: %d, Size: %dx%d, Model: LCM-SSD-1B",
+			steps, guidanceScale, seed, img.Bounds().Dx(), img.Bounds().Dy()))
+
+		if err := writePNGTextChunk(w, "parameters", sb.String()); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	for pos < len(data) {
+		if pos+8 > len(data) {
+			return fmt.Errorf("malformed PNG: truncated chunk header")
+		}
+		length := binary.BigEndian.Uint32(data[pos : pos+4])
+		chunkType := string(data[pos+4 : pos+8])
+		chunkSize := int(length) + 12
+
+		if pos+chunkSize > len(data) {
+			return fmt.Errorf("malformed PNG: chunk size exceeds data")
+		}
+
+		chunkData := data[pos : pos+chunkSize]
+		if _, err := w.Write(chunkData); err != nil {
+			return err
+		}
+
+		if chunkType == "IHDR" {
+			if err := writeMetadataChunks(); err != nil {
+				return err
+			}
+		}
+
+		pos += chunkSize
+		if chunkType == "IEND" {
+			break
+		}
+	}
+
+	if !hasWrittenMetadata {
+		if err := writeMetadataChunks(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func readPNGMetadata(r io.Reader) (map[string]string, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) < 8 {
+		return nil, fmt.Errorf("too short")
+	}
+	signature := []byte{137, 80, 78, 71, 13, 10, 26, 10}
+	for i := 0; i < 8; i++ {
+		if data[i] != signature[i] {
+			return nil, fmt.Errorf("invalid signature")
+		}
+	}
+
+	meta := make(map[string]string)
+	pos := 8
+	for pos < len(data) {
+		if pos+8 > len(data) {
+			break
+		}
+		length := binary.BigEndian.Uint32(data[pos : pos+4])
+		chunkType := string(data[pos+4 : pos+8])
+		chunkSize := int(length) + 12
+
+		if pos+chunkSize > len(data) {
+			break
+		}
+
+		if chunkType == "tEXt" {
+			d := data[pos+8 : pos+8+int(length)]
+			idx := -1
+			for i, b := range d {
+				if b == 0 {
+					idx = i
+					break
+				}
+			}
+			if idx != -1 {
+				keyword := string(d[:idx])
+				text := string(d[idx+1:])
+				meta[keyword] = text
+			}
+		}
+
+		pos += chunkSize
+		if chunkType == "IEND" {
+			break
+		}
+	}
+	return meta, nil
 }
 
 func generateImageFile(ctx context.Context, modelDir, prompt, negativePrompt, outputPath string, steps int, seed int64, guidanceScale float32, progressFn func(step, total int)) (string, time.Duration, error) {
@@ -109,8 +292,8 @@ func generateImageFile(ctx context.Context, modelDir, prompt, negativePrompt, ou
 		_ = os.Remove(tmpName)
 	}()
 
-	if err := png.Encode(tmpFile, img); err != nil {
-		return "", 0, fmt.Errorf("encode PNG: %w", err)
+	if err := encodePNGWithMetadata(tmpFile, img, prompt, neg, steps, seed, guidanceScale); err != nil {
+		return "", 0, fmt.Errorf("encode PNG with metadata: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
 		return "", 0, fmt.Errorf("close temp PNG: %w", err)

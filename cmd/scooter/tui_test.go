@@ -8,19 +8,19 @@ import (
 	"testing"
 
 	"codeberg.org/indievisible/scooter/pkg/config"
-	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
 )
 
 func TestUpdateCtrlLRedrawsTUI(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		currentBuffer: &strings.Builder{},
 	}
 
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
 	if cmd == nil {
 		t.Fatal("expected non-nil cmd on KeyCtrlL (tea.ClearScreen)")
 	}
@@ -30,7 +30,7 @@ func TestUpdateEscStopsStreaming(t *testing.T) {
 	canceled := false
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		isStreaming:   true,
 		currentBuffer: &strings.Builder{},
 		streamCancel: func() {
@@ -39,7 +39,7 @@ func TestUpdateEscStopsStreaming(t *testing.T) {
 	}
 	m.currentBuffer.WriteString("partial output")
 
-	updatedM, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updatedM, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if cmd == nil {
 		t.Errorf("expected non-nil cmd on Esc with partial output, got nil")
 	}
@@ -76,7 +76,7 @@ func TestModelAutocompletePopup(t *testing.T) {
 func TestShellCommandConfirmationPrompt(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		currentBuffer: &strings.Builder{},
 		confirmingTool: &ToolCall{
 			Function: struct {
@@ -90,7 +90,7 @@ func TestShellCommandConfirmationPrompt(t *testing.T) {
 	}
 
 	// Pressing 'n' should cancel execution
-	updatedM, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	updatedM, _ := m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	resModel, ok := updatedM.(model)
 	if !ok {
 		t.Fatalf("expected model, got %T", updatedM)
@@ -107,7 +107,7 @@ func TestShellCommandConfirmationPrompt(t *testing.T) {
 func TestBangCommandExecution(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		currentBuffer: &strings.Builder{},
 	}
 
@@ -134,7 +134,7 @@ func TestBangCommandExecution(t *testing.T) {
 func TestDisableAndEnableCacheCommands(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		currentBuffer: &strings.Builder{},
 	}
 
@@ -158,7 +158,7 @@ func TestDisableAndEnableCacheCommands(t *testing.T) {
 func TestStatusBarCacheIndicator(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		modelName:     "test_model",
 		currentBuffer: &strings.Builder{},
 	}
@@ -319,7 +319,7 @@ func TestRKNNModelSwitchCommand(t *testing.T) {
 	t.Setenv("RKNN_MODEL", "")
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		currentBuffer: &strings.Builder{},
 	}
 
@@ -342,7 +342,7 @@ func TestRKNNModelSwitchCommand(t *testing.T) {
 func TestRKNNModelAutocomplete(t *testing.T) {
 	m := model{
 		textarea: textarea.New(),
-		viewport: viewport.New(80, 24),
+		viewport: viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 	}
 
 	m.textarea.SetValue("/imagegenmodel")
@@ -377,7 +377,7 @@ func TestVisionModelSwitchCommand(t *testing.T) {
 	t.Setenv("RKNN_MODEL_DIR", "")
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		currentBuffer: &strings.Builder{},
 	}
 
@@ -400,7 +400,7 @@ func TestVisionModelSwitchCommand(t *testing.T) {
 func TestVisionModelBareCommandListsModels(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		currentBuffer: &strings.Builder{},
 	}
 
@@ -413,7 +413,7 @@ func TestVisionModelBareCommandListsModels(t *testing.T) {
 func TestVisionModelAutocompletePopup(t *testing.T) {
 	m := model{
 		textarea: textarea.New(),
-		viewport: viewport.New(80, 24),
+		viewport: viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 	}
 
 	m.textarea.SetValue("/visionmodel")
@@ -426,7 +426,7 @@ func TestVisionModelAutocompletePopup(t *testing.T) {
 func TestModelSwitchCommand(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		currentBuffer: &strings.Builder{},
 	}
 
@@ -442,7 +442,7 @@ func TestModelSwitchCommand(t *testing.T) {
 func TestStatusExecution(t *testing.T) {
 	m := model{
 		textarea:      textarea.New(),
-		viewport:      viewport.New(80, 24),
+		viewport:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(24)),
 		modelName:     "test_model",
 		rknnModel:     "test_rknn",
 		visionModel:   "test_vision",

@@ -8,9 +8,9 @@ import (
 
 	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
-	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/viewport"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/lipgloss/v2"
 )
 
 var (
@@ -18,8 +18,8 @@ var (
 			Foreground(lipgloss.Color("205")).
 			Bold(true)
 	statusBarStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "#343433", Dark: "#C7C6C5"}).
-			Background(lipgloss.AdaptiveColor{Light: "#D9DCCF", Dark: "#353533"})
+			Foreground(lipgloss.LightDark(true)(lipgloss.Color("#343433"), lipgloss.Color("#C7C6C5"))).
+			Background(lipgloss.LightDark(true)(lipgloss.Color("#D9DCCF"), lipgloss.Color("#353533")))
 )
 
 type model struct {
@@ -76,7 +76,7 @@ func initialModel() model {
 	ta.Focus()
 	ta.SetHeight(3)
 
-	vp := viewport.New(80, 0)
+	vp := viewport.New(viewport.WithWidth(80), viewport.WithHeight(0))
 
 	chatHist := loadHistoryObjects()
 

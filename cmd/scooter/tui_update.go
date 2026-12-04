@@ -14,12 +14,12 @@ import (
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
-	"github.com/charmbracelet/bubbles/textarea"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, renderMarkdownCmd(m.chatHistory, m.viewport.Width))
+	return tea.Batch(textarea.Blink, renderMarkdownCmd(m.chatHistory, m.viewport.Width()))
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -30,7 +30,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case markdownRenderedMsg:
-		if msg.width != m.viewport.Width {
+		if msg.width != m.viewport.Width() {
 			return m, nil
 		}
 		if m.markdownCache == nil {
@@ -48,8 +48,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		statusBarHeight := 1
 		textAreaHeight := 3
 
-		m.viewport.Width = msg.Width
-		m.viewport.Height = msg.Height - headerHeight - statusBarHeight - textAreaHeight
+		m.viewport.SetWidth(msg.Width)
+		m.viewport.SetHeight(msg.Height - headerHeight - statusBarHeight - textAreaHeight)
 		m.viewport.Style = m.viewport.Style.Width(msg.Width)
 
 		m.textarea.SetWidth(msg.Width)
@@ -59,8 +59,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		input := strings.TrimSpace(m.textarea.Value())
-		isQuit := msg.Type == tea.KeyCtrlC ||
-			(msg.Type == tea.KeyEnter && input != "" && strings.Fields(input)[0] == "/quit")
+		keyStr := msg.String()
+		isQuit := keyStr == "ctrl+c" ||
+			(keyStr == "enter" && input != "" && strings.Fields(input)[0] == "/quit")
 		if isQuit {
 			m.pendingTools = nil
 			m.confirmingTool = nil
@@ -77,7 +78,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.confirmingTool != nil {
-			switch msg.String() {
+			switch keyStr {
 			case "y", "Y":
 				call := *m.confirmingTool
 				m.confirmingTool = nil
@@ -104,8 +105,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		switch msg.Type {
-		case tea.KeyTab:
+		switch keyStr {
+		case "tab":
 			val := m.textarea.Value()
 			lowerVal := strings.ToLower(strings.TrimSpace(val))
 			if strings.HasPrefix(lowerVal, "/model") {
@@ -167,10 +168,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			}
-		case tea.KeyCtrlL:
+		case "ctrl+l":
 			m.refreshViewport()
 			return m, tea.ClearScreen
-		case tea.KeyEsc:
+		case "esc":
 			if m.isStreaming {
 				rkllm.AbortRKLLM()
 				if m.streamCancel != nil {
@@ -186,7 +187,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.chatHistory = append(m.chatHistory, aiResponse)
 					m.saveMessage(aiResponse)
 					m.refreshViewport()
-					return m, renderMarkdownCmd([]Message{aiResponse}, m.viewport.Width)
+					return m, renderMarkdownCmd([]Message{aiResponse}, m.viewport.Width())
 				} else {
 					m.chatHistory = append(m.chatHistory, Message{
 						Role:    "system",
@@ -196,8 +197,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.refreshViewport()
 				return m, nil
 			}
-		case tea.KeyEnter:
-			if msg.Alt {
+		case "enter":
+			if msg.Key().Mod.Contains(tea.ModAlt) {
 				m.textarea, tiCmd = m.textarea.Update(msg)
 				return m, tiCmd
 			}
@@ -250,7 +251,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.chatHistory = append(m.chatHistory, aiResponse)
 				m.saveMessage(aiResponse)
 				m.currentBuffer.Reset()
-				renderCmd = renderMarkdownCmd([]Message{aiResponse}, m.viewport.Width)
+				renderCmd = renderMarkdownCmd([]Message{aiResponse}, m.viewport.Width())
 			}
 			m.isStreaming = false
 

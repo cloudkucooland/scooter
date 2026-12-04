@@ -14,7 +14,7 @@ import (
 	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/urfave/cli/v3"
 )
 
@@ -407,7 +407,7 @@ func main() {
 				return nil
 			}
 
-			p := tea.NewProgram(initialModel(), tea.WithAltScreen())
+			p := tea.NewProgram(initialModel())
 			if _, err := p.Run(); err != nil {
 				return err
 			}

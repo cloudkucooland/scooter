@@ -8,9 +8,9 @@ import (
 	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/glamour/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func (m model) renderStatusBar() string {
@@ -258,7 +258,7 @@ func (m model) renderAutocompletePopup() string {
 	return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
 }
 
-func (m model) View() string {
+func (m model) View() tea.View {
 	statusBar := m.renderStatusBar()
 	autocomplete := m.renderAutocompletePopup()
 
@@ -267,13 +267,17 @@ func (m model) View() string {
 		middle = autocomplete + "\n" + statusBar
 	}
 
-	return fmt.Sprintf(
+	content := fmt.Sprintf(
 		"%s\n%s\n%s\n%s",
 		titleStyle.Render("Scooter"),
 		m.viewport.View(),
 		middle,
 		m.textarea.View(),
 	)
+
+	v := tea.NewView(content)
+	v.AltScreen = true
+	return v
 }
 
 func (m *model) buildDisplayString() string {
@@ -322,7 +326,7 @@ func (m *model) buildDisplayString() string {
 }
 
 func (m *model) renderAssistantMessage(msg Message) string {
-	if m.markdownWidth == m.viewport.Width {
+	if m.markdownWidth == m.viewport.Width() {
 		if rendered, ok := m.markdownCache[msg.Content]; ok {
 			return rendered
 		}
@@ -358,8 +362,8 @@ func renderMarkdownCmd(messages []Message, width int) tea.Cmd {
 }
 
 func (m *model) refreshViewport() {
-	if m.viewport.Width > 0 {
-		wrapped := lipgloss.NewStyle().Width(m.viewport.Width).Render(m.buildDisplayString())
+	if m.viewport.Width() > 0 {
+		wrapped := lipgloss.NewStyle().Width(m.viewport.Width()).Render(m.buildDisplayString())
 		m.viewport.SetContent(wrapped)
 	} else {
 		m.viewport.SetContent(m.buildDisplayString())
