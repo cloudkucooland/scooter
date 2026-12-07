@@ -42,6 +42,9 @@ func (c *RKNNContext) Init(modelPath string) error {
 func (c *RKNNContext) SetCoreMask(mask uint32) error {
 	npu.Lock()
 	defer npu.Unlock()
+	if c.handle == 0 {
+		return fmt.Errorf("rknn_set_core_mask failed: context not initialized")
+	}
 	if ret := rknnSetCoreMask(c.handle, mask); ret != 0 {
 		return fmt.Errorf("rknn_set_core_mask failed: %d", ret)
 	}
@@ -51,36 +54,19 @@ func (c *RKNNContext) SetCoreMask(mask uint32) error {
 func (c *RKNNContext) QueryIO() (inputs []TensorAttr, outputs []TensorAttr, err error) {
 	npu.Lock()
 	defer npu.Unlock()
-
-	var ioNum InputOutputNum
-	if ret := rknnQuery(c.handle, RKNN_QUERY_IN_OUT_NUM, unsafe.Pointer(&ioNum), uint32(unsafe.Sizeof(ioNum))); ret != 0 {
-		return nil, nil, fmt.Errorf("rknn_query IN_OUT_NUM failed: %d", ret)
+	if c.handle == 0 {
+		return nil, nil, fmt.Errorf("rknn_query failed: context not initialized")
 	}
-
-	inputs = make([]TensorAttr, ioNum.NInput)
-	for i := uint32(0); i < ioNum.NInput; i++ {
-		inputs[i].Index = i
-		if ret := rknnQuery(c.handle, RKNN_QUERY_INPUT_ATTR, unsafe.Pointer(&inputs[i]), uint32(unsafe.Sizeof(inputs[i]))); ret != 0 {
-			return nil, nil, fmt.Errorf("rknn_query INPUT_ATTR[%d] failed: %d", i, ret)
-		}
-		// RKNN may overwrite Index; restore positional index for inputs_set.
-		inputs[i].Index = i
-	}
-
-	outputs = make([]TensorAttr, ioNum.NOutput)
-	for i := uint32(0); i < ioNum.NOutput; i++ {
-		outputs[i].Index = i
-		if ret := rknnQuery(c.handle, RKNN_QUERY_OUTPUT_ATTR, unsafe.Pointer(&outputs[i]), uint32(unsafe.Sizeof(outputs[i]))); ret != 0 {
-			return nil, nil, fmt.Errorf("rknn_query OUTPUT_ATTR[%d] failed: %d", i, ret)
-		}
-		// RKNN may overwrite Index (e.g., 127); outputs are addressed by position.
-		outputs[i].Index = i
-	}
-	return inputs, outputs, nil
+	return c.queryIOUnlocked()
 }
 
 // SetInputShapes selects dynamic input dimensions for this context.
 func (c *RKNNContext) SetInputShapes(attrs []TensorAttr) error {
+	npu.Lock()
+	defer npu.Unlock()
+	if c.handle == 0 {
+		return fmt.Errorf("rknn_set_input_shapes failed: context not initialized")
+	}
 	return setInputShapes(c.handle, attrs)
 }
 
@@ -98,6 +84,9 @@ func (c *RKNNContext) RunFloat32(inputs []Input, nOutputs int) ([][]float32, err
 func (c *RKNNContext) RunFloat32Indices(inputs []Input, outputIndices []int) ([][]float32, error) {
 	npu.Lock()
 	defer npu.Unlock()
+	if c.handle == 0 {
+		return nil, fmt.Errorf("rknn_run failed: context not initialized")
+	}
 
 	if len(inputs) > 0 {
 		if ret := rknnInputsSet(c.handle, uint32(len(inputs)), &inputs[0]); ret != 0 {
@@ -162,6 +151,7 @@ func (c *RKNNContext) queryIOUnlocked() (inputs []TensorAttr, outputs []TensorAt
 		if ret := rknnQuery(c.handle, RKNN_QUERY_INPUT_ATTR, unsafe.Pointer(&inputs[i]), uint32(unsafe.Sizeof(inputs[i]))); ret != 0 {
 			return nil, nil, fmt.Errorf("rknn_query INPUT_ATTR[%d] failed: %d", i, ret)
 		}
+		// RKNN may overwrite Index; restore positional index for inputs_set.
 		inputs[i].Index = i
 	}
 
@@ -171,6 +161,7 @@ func (c *RKNNContext) queryIOUnlocked() (inputs []TensorAttr, outputs []TensorAt
 		if ret := rknnQuery(c.handle, RKNN_QUERY_OUTPUT_ATTR, unsafe.Pointer(&outputs[i]), uint32(unsafe.Sizeof(outputs[i]))); ret != 0 {
 			return nil, nil, fmt.Errorf("rknn_query OUTPUT_ATTR[%d] failed: %d", i, ret)
 		}
+		// RKNN may overwrite Index (e.g., 127); outputs are addressed by position.
 		outputs[i].Index = i
 	}
 	return inputs, outputs, nil
@@ -179,6 +170,9 @@ func (c *RKNNContext) queryIOUnlocked() (inputs []TensorAttr, outputs []TensorAt
 func (c *RKNNContext) CreateMem(size uint32) (*TensorMem, error) {
 	npu.Lock()
 	defer npu.Unlock()
+	if c.handle == 0 {
+		return nil, fmt.Errorf("rknn_create_mem failed: context not initialized")
+	}
 	mem := rknnCreateMem(c.handle, size)
 	if mem == nil {
 		return nil, fmt.Errorf("rknn_create_mem failed for size %d", size)
@@ -192,6 +186,9 @@ func (c *RKNNContext) DestroyMem(mem *TensorMem) error {
 	}
 	npu.Lock()
 	defer npu.Unlock()
+	if c.handle == 0 {
+		return fmt.Errorf("rknn_destroy_mem failed: context not initialized")
+	}
 	if ret := rknnDestroyMem(c.handle, mem); ret != 0 {
 		return fmt.Errorf("rknn_destroy_mem failed: %d", ret)
 	}
@@ -201,6 +198,9 @@ func (c *RKNNContext) DestroyMem(mem *TensorMem) error {
 func (c *RKNNContext) SetIOMem(mem *TensorMem, attr *TensorAttr) error {
 	npu.Lock()
 	defer npu.Unlock()
+	if c.handle == 0 {
+		return fmt.Errorf("rknn_set_io_mem failed: context not initialized")
+	}
 	if ret := rknnSetIOMem(c.handle, mem, attr); ret != 0 {
 		return fmt.Errorf("rknn_set_io_mem failed for tensor index %d: %d", attr.Index, ret)
 	}

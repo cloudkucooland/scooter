@@ -307,6 +307,7 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 		return nil, err
 	}
 
+	var latents []float32
 	if p.IsSD15 {
 		ids, _ := p.Tok.EncodeDual(prompt)
 		condEmbeds, err := p.encodeSingleText(ids)
@@ -326,41 +327,47 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 			}
 		}
 
-		latents, err := p.runDiffusionSD15(ctx, condEmbeds, uncondEmbeds, seed, progressFn)
+		latents, err = p.runDiffusionSD15(ctx, condEmbeds, uncondEmbeds, seed, progressFn)
 		if err != nil {
 			return nil, fmt.Errorf("diffusion loop failed: %w", err)
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return p.decodeVAE(latents)
-	}
-
-	ids1, ids2 := p.Tok.EncodeDual(prompt)
-	promptEmbeds, pooledEmbeds, err := p.encodeDualText(ids1, ids2)
-	if err != nil {
-		return nil, fmt.Errorf("text encoding failed: %w", err)
-	}
-
-	var uncondPromptEmbeds, uncondPooledEmbeds []float32
-	if p.UseCFG || strings.TrimSpace(negativePrompt) != "" {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		uncondIDs1, uncondIDs2 := p.Tok.EncodeDual(negativePrompt)
-		uncondPromptEmbeds, uncondPooledEmbeds, err = p.encodeDualText(uncondIDs1, uncondIDs2)
+		// Release text embeddings before opening the large VAE decoder on CMA.
+		condEmbeds = nil
+		uncondEmbeds = nil
+	} else {
+		ids1, ids2 := p.Tok.EncodeDual(prompt)
+		promptEmbeds, pooledEmbeds, err := p.encodeDualText(ids1, ids2)
 		if err != nil {
-			return nil, fmt.Errorf("uncond text encoding failed: %w", err)
+			return nil, fmt.Errorf("text encoding failed: %w", err)
 		}
+
+		var uncondPromptEmbeds, uncondPooledEmbeds []float32
+		if p.UseCFG {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			uncondIDs1, uncondIDs2 := p.Tok.EncodeDual(negativePrompt)
+			uncondPromptEmbeds, uncondPooledEmbeds, err = p.encodeDualText(uncondIDs1, uncondIDs2)
+			if err != nil {
+				return nil, fmt.Errorf("uncond text encoding failed: %w", err)
+			}
+		}
+
+		latents, err = p.runDiffusionSDXL(ctx, promptEmbeds, pooledEmbeds, uncondPromptEmbeds, uncondPooledEmbeds, seed, progressFn)
+		if err != nil {
+			return nil, fmt.Errorf("diffusion loop failed: %w", err)
+		}
+		// Release embeddings before opening the VAE decoder on CMA.
+		promptEmbeds = nil
+		pooledEmbeds = nil
+		uncondPromptEmbeds = nil
+		uncondPooledEmbeds = nil
 	}
 
-	latents, err := p.runDiffusionSDXL(ctx, promptEmbeds, pooledEmbeds, uncondPromptEmbeds, uncondPooledEmbeds, seed, progressFn)
-	if err != nil {
-		return nil, fmt.Errorf("diffusion loop failed: %w", err)
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	runtime.GC()
 	return p.decodeVAE(latents)
 }
 
@@ -494,14 +501,23 @@ func inputTensorByteSize(attr TensorAttr, elements uint64) (uint32, error) {
 }
 
 func (b *ioBuffers) free() {
-	for _, mem := range b.inMems {
+	if b == nil {
+		return
+	}
+	for i, mem := range b.inMems {
 		if mem != nil {
-			_ = b.ctx.DestroyMem(mem)
+			if b.ctx != nil {
+				_ = b.ctx.DestroyMem(mem)
+			}
+			b.inMems[i] = nil
 		}
 	}
-	for _, mem := range b.outMems {
+	for i, mem := range b.outMems {
 		if mem != nil {
-			_ = b.ctx.DestroyMem(mem)
+			if b.ctx != nil {
+				_ = b.ctx.DestroyMem(mem)
+			}
+			b.outMems[i] = nil
 		}
 	}
 }
@@ -822,16 +838,37 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = unet.Close() }()
+	defer func() {
+		if unet != nil {
+			_ = unet.Close()
+		}
+	}()
 
 	bufs, err := allocIOBuffers(unet, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer bufs.free()
+	defer func() {
+		if bufs != nil {
+			bufs.free()
+		}
+	}()
+
+	releaseUNet := func() {
+		if bufs != nil {
+			bufs.free()
+			bufs = nil
+		}
+		if unet != nil {
+			_ = unet.Close()
+			unet = nil
+		}
+	}
 
 	if !p.UseCFG && len(bufs.inputsAttr) == 4 {
-		return p.runDiffusionSD15LCMWithBufs(ctx, bufs, condEmbeds, seed, progressFn)
+		latents, err := p.runDiffusionSD15LCMWithBufs(ctx, bufs, condEmbeds, seed, progressFn)
+		releaseUNet()
+		return latents, err
 	}
 	if len(bufs.outputsAttr) == 0 {
 		return nil, fmt.Errorf("SD 1.5 UNet has no outputs")
@@ -870,18 +907,18 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 		runtime.KeepAlive(sample)
 		runtime.KeepAlive(embeds)
 
-		var outSlice []float32
 		if bufs.outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
 			rawOut, err = bufs.runAndReadFirstOutputInto(rawOut)
-			outSlice = rawOut
-		} else {
-			dst, err = bufs.runAndReadFirstOutputInto(dst)
-			outSlice = dst
+			if err != nil {
+				return nil, fmt.Errorf("SD15 unet %w", err)
+			}
+			return p.formatLatentFromOutputInto(dst, rawOut, bufs.outputsAttr[0], latentH, latentW)
 		}
+		dst, err = bufs.runAndReadFirstOutputInto(dst)
 		if err != nil {
 			return nil, fmt.Errorf("SD15 unet %w", err)
 		}
-		return p.formatLatentFromOutputInto(dst, outSlice, bufs.outputsAttr[0], latentH, latentW)
+		return p.formatLatentFromOutputInto(dst, dst, bufs.outputsAttr[0], latentH, latentW)
 	}
 
 	for {
@@ -924,6 +961,7 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 		latents = p.Sched.StepInto(latents, noisePred, timestep, latents)
 	}
 
+	releaseUNet()
 	return latents, nil
 }
 
@@ -1224,7 +1262,11 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = unet.Close() }()
+	defer func() {
+		if unet != nil {
+			_ = unet.Close()
+		}
+	}()
 
 	inputsAttr, outputsAttr, err := unet.QueryIO()
 	if err != nil {
@@ -1239,7 +1281,7 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 
 	latents, latentH, latentW := p.initLatents(seed)
 	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
-	useCFG := len(uncondPromptEmbeds) > 0 && len(uncondPooledEmbeds) > 0 && guidanceScale != 1.0
+	useCFG := p.UseCFG && len(uncondPromptEmbeds) > 0 && len(uncondPooledEmbeds) > 0 && guidanceScale != 1.0
 	if useCFG {
 		if len(uncondPromptEmbeds) != len(promptEmbeds) {
 			return nil, fmt.Errorf("SDXL unconditional prompt embeddings length %d != conditional length %d", len(uncondPromptEmbeds), len(promptEmbeds))
@@ -1275,7 +1317,22 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 	if err != nil {
 		return nil, err
 	}
-	defer bufs.free()
+	defer func() {
+		if bufs != nil {
+			bufs.free()
+		}
+	}()
+
+	releaseUNet := func() {
+		if bufs != nil {
+			bufs.free()
+			bufs = nil
+		}
+		if unet != nil {
+			_ = unet.Close()
+			unet = nil
+		}
+	}
 
 	if binding.timestepCondIdx >= 0 {
 		if err := copyTensorFloat32ToMem(bufs.inMems[binding.timestepCondIdx], bufs.inputsAttr[binding.timestepCondIdx], timestepCond); err != nil {
@@ -1313,18 +1370,18 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 
 		runtime.KeepAlive(scaledLatents)
 
-		var outSlice []float32
 		if bufs.outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
 			rawOut, err = bufs.runAndReadFirstOutputInto(rawOut)
-			outSlice = rawOut
-		} else {
-			dst, err = bufs.runAndReadFirstOutputInto(dst)
-			outSlice = dst
+			if err != nil {
+				return nil, fmt.Errorf("SDXL unet %w", err)
+			}
+			return p.formatLatentFromOutputInto(dst, rawOut, bufs.outputsAttr[0], latentH, latentW)
 		}
+		dst, err = bufs.runAndReadFirstOutputInto(dst)
 		if err != nil {
 			return nil, fmt.Errorf("SDXL unet %w", err)
 		}
-		return p.formatLatentFromOutputInto(dst, outSlice, bufs.outputsAttr[0], latentH, latentW)
+		return p.formatLatentFromOutputInto(dst, dst, bufs.outputsAttr[0], latentH, latentW)
 	}
 
 	for {
@@ -1373,6 +1430,7 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 		latents = p.Sched.StepInto(latents, outData, timestep, latents)
 	}
 
+	releaseUNet()
 	return latents, nil
 }
 
