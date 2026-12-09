@@ -503,6 +503,9 @@ func TestLoadPipelineAndIOValidation(t *testing.T) {
 }
 
 func TestCLIPTextOutputSelectionAndConcat(t *testing.T) {
+	t.Setenv("RKNN_CLIP1_MAX_ABS", "")
+	t.Setenv("RKNN_CLIP1_SCALE", "")
+
 	hidden1 := make([]float32, 77*768)
 	for i := range hidden1 {
 		hidden1[i] = 1
@@ -564,6 +567,38 @@ func TestCLIPTextOutputSelectionAndConcat(t *testing.T) {
 	}
 	if embeds[0] != 1 || embeds[767] != 1 || embeds[768] != 2 || embeds[2047] != 2 {
 		t.Fatalf("unexpected concat boundary values: [0]=%v [767]=%v [768]=%v [2047]=%v", embeds[0], embeds[767], embeds[768], embeds[2047])
+	}
+}
+
+func TestSDXLCLIP1ConditioningOverrides(t *testing.T) {
+	t.Setenv("RKNN_CLIP1_SCALE", "0.5")
+	t.Setenv("RKNN_CLIP1_MAX_ABS", "50")
+
+	hidden1 := make([]float32, clipMaxLength*768)
+	hidden1[0] = 120
+	hidden1[1] = -200
+	hidden1[2] = 40
+	hidden2 := make([]float32, clipMaxLength*1280)
+	hidden2[0] = 137
+
+	embeds, err := concatSDXLTextEmbeddings(hidden1, hidden2)
+	if err != nil {
+		t.Fatalf("concatSDXLTextEmbeddings() error = %v", err)
+	}
+	if embeds[0] != 50 || embeds[1] != -50 || embeds[2] != 20 {
+		t.Fatalf("CLIP1 conditioning = %v, %v, %v; want 50, -50, 20",
+			embeds[0], embeds[1], embeds[2])
+	}
+	if embeds[768] != 137 {
+		t.Fatalf("CLIP2 conditioning value = %v, want 137", embeds[768])
+	}
+	conditioned1, conditioned2, err := splitSDXLTextEmbeddings(embeds)
+	if err != nil {
+		t.Fatalf("splitSDXLTextEmbeddings() error = %v", err)
+	}
+	if conditioned1[0] != 50 || conditioned1[1] != -50 || conditioned1[2] != 20 || conditioned2[0] != 137 {
+		t.Fatalf("split conditioning values = %v, %v, %v, %v; want 50, -50, 20, 137",
+			conditioned1[0], conditioned1[1], conditioned1[2], conditioned2[0])
 	}
 }
 

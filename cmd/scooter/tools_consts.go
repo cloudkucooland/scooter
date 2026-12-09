@@ -705,6 +705,10 @@ func getImageTools() []Tool {
 							Type:        "string",
 							Description: "Optional RKNN UNet model path or file override.",
 						},
+						"vae_scale": {
+							Type:        "number",
+							Description: "Optional RKNN VAE scale factor override (defaults to 0.13025).",
+						},
 						"output_path": {
 							Type:        "string",
 							Description: "Optional output PNG file path relative to the working directory (defaults to scooter_<timestamp>.png).",
@@ -755,6 +759,7 @@ type GenerateImageArgs struct {
 	Model         string        `json:"model,omitempty"`
 	VaeModel      string        `json:"vae_model,omitempty"`
 	UnetModel     string        `json:"unet_model,omitempty"`
+	VaeScale      FlexibleFloat `json:"vae_scale,omitempty"`
 	OutputPath    string        `json:"output_path,omitempty"`
 	Steps         FlexibleInt   `json:"steps,omitempty"`
 	Seed          int64         `json:"seed,omitempty"`

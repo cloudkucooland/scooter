@@ -269,3 +269,29 @@ The current JSON metrics are in `/export/data/3588-debugging/vae-root-cause-test
 -  Decoder choice: danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588/vae_decoder/model.rknn eliminates the y=0..3 top-left artifact present in scooter-lcm-ssd-1b-3588 and _stage-sdxl-vae-fp16-fix (which pre-unscale clamping at 6.0–10.0 did not fix). 
 -  Scale factor: 0.25 provides a solid balance across portraits, landscapes, and high-amplitude still lifes; optionally expose a --vae-scale CLI flag or default override when ready. 
 
+### Code Changes (~/projects/scooter/pkg/rknn/pipeline.go)
+Penultimate CLIP Hidden State Selection: Added parseHiddenStateLayerIndex and selectPenultimateHiddenState and updated selectCLIP1HiddenOutput and selectCLIP2Outputs so multi-output CLIP exports select hidden_states[-2] (hidden_states.11 for CLIP-L and hidden_states.31 for OpenCLIP-bigG) ahead of last_hidden_state.
+Env-Gated hidden1 Conditioning Guards: Updated concatSDXLTextEmbeddings to support RKNN_CLIP1_MAX_ABS (symmetric value clamping) and RKNN_CLIP1_SCALE (magnitude scaling) before concatenating 77x768 (hidden1) and 77x1280 (hidden2) into 77x2048 promptEmbeds.
+Tensor Diagnostic Logging: Added RKNN_DEBUG_TENSORS=1 logging in encodeDualText (and UNet/VAE tensor inspection scripts) to inspect shapes, min/max/mean/std statistics, and outlier channels across runs.
+Diagnostic Findings
+CLIP Penultimate Distributions & Outliers: With selectPenultimateHiddenState active, both danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588 and scooter-lcm-ssd-1b-3588 produce matching distributions (hidden1 std ~4.78 with four tok=0 spikes around ±72 to ±832; hidden2 std ~0.63–1.02; pooledEmbeds std ~0.94–0.96). The ±800 tok=0 spikes in hidden1 are intrinsic to the SSD-1B CLIP-L penultimate layer rather than a single export defect.
+Effect of hidden1 Clamping/Scaling & Guidance:
+Clamping (RKNN_CLIP1_MAX_ABS=50) and scaling (RKNN_CLIP1_SCALE=0.25 / 0.5) shifted pose/layout and—paired with --guidance 1.0 and non-pink prompts—eliminated the solid pink wall wash.   
+scooter_20261209_123122.png
++ 2
+At RKNN_CLIP1_SCALE=1.0, strong pink ballet priors still overrode "yellow camisole"; at 0.25–0.5, "yellow" shifted onto the hair bun while the top/skirt became white and dark red.   
+scooter_20261209_130945.png
++ 2
+Model Directory Equivalence (scooter-lcm-ssd-1b-3588 vs. scooter-segmind-ssd-1b-3588): Cross-model runs on the pocket watch prompt (seed 101, 5 steps, guidance 1.5) produced pixel-for-pixel identical outputs between scooter-lcm-ssd-1b-3588 and scooter-segmind-ssd-1b-3588 (both with their native vae_decoder and with danielferr85's vae_decoder), confirming both directories wrap the same LCM-distilled (time_cond_proj_dim: 256) UNet.   
+scooter_20261209_155618.png
++ 3
+VAE vs. UNet Artifact Separation: Swapping danielferr85's vae_decoder onto scooter-lcm-ssd-1b-3588 removed the fine checkerboard/grid texture over surfaces, but the underlying concentric brass rings and missing secondary prompt elements (exposed gears, old oak table) remained across 1, 5, and 8 steps (guidance 1.0 and 1.5).   
+scooter_20261209_155618.png
++ 4
+Verified Pipeline & Scheduler Components:
+Tokenizer.EncodeDual properly pads ids1 with 49407 (<|endoftext|>) and ids2 with 0 (<pad>).
+configurePipelineFromUNetIO, configurePipelineFromVAEIO, formatLatentForInputInto, formatLatentFromOutputInto, initLatents, and copyTensorFloat32ToMem handle NHWC/NCHW dimensions and FLOAT16/FLOAT32 conversions consistently.
+Both SSD-1B model configs use "prediction_type": "epsilon", scaled_linear betas (0.00085–0.012), "timestep_spacing": "leading", "steps_offset": 1, and "time_cond_proj_dim": 256, matching Scheduler.stepLCMInto.
+Open Items & Recommended Next Steps
+Clean Up Debug Instrumentation: Strip or gate any temporary debug prints in pkg/rknn/pipeline.go while keeping selectPenultimateHiddenState and the env-gated RKNN_CLIP1_MAX_ABS / RKNN_CLIP1_SCALE hooks.
+Isolate UNet Export / Quantization Behavior: Since SD 1.5 models (business_rknn, danielferr85-lcm-sd-1.5) render fine details cleanly while all tested SSD-1B RKNN exports exhibit concentric structural priors and smoothed textures, test a non-circular outdoor/landscape prompt or inspect the ONNX-to-RKNN UNet conversion precision/calibration settings on chorus.

@@ -343,6 +343,11 @@ func main() {
 				Aliases: []string{"unet"},
 				Usage:   "RKNN UNet model path or file override for --imagine",
 			},
+			&cli.Float64Flag{
+				Name:  "vae-scale",
+				Value: 0.0,
+				Usage: "RKNN VAE scale factor override for --imagine",
+			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.Bool("debug") {
@@ -408,11 +413,13 @@ func main() {
 				}
 				vaeArg := cmd.String("vae-model")
 				unetArg := cmd.String("unet-model")
+				vaeScaleArg := float32(cmd.Float64("vae-scale"))
 				summary, elapsed, err := generateImageFile(
 					context.Background(),
 					modelArg,
 					vaeArg,
 					unetArg,
+					vaeScaleArg,
 					imaginePrompt,
 					cmd.String("negative"),
 					cmd.String("output"),

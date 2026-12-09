@@ -53,9 +53,9 @@ func statusCmd(modelName, imagegenmodel, visionmodel string) tea.Cmd {
 	}
 }
 
-func imagineCmd(prompt, negativePrompt, outputPath, modelDir, vaeModel, unetModel string, steps int, seed int64, guidanceScale float32) tea.Cmd {
+func imagineCmd(prompt, negativePrompt, outputPath, modelDir, vaeModel, unetModel string, vaeScale float32, steps int, seed int64, guidanceScale float32) tea.Cmd {
 	return func() tea.Msg {
-		summary, elapsed, err := generateImageFile(context.Background(), modelDir, vaeModel, unetModel, prompt, negativePrompt, outputPath, steps, seed, guidanceScale, nil)
+		summary, elapsed, err := generateImageFile(context.Background(), modelDir, vaeModel, unetModel, vaeScale, prompt, negativePrompt, outputPath, steps, seed, guidanceScale, nil)
 		return ImageGeneratedMessage{
 			Summary:  summary,
 			Duration: elapsed,

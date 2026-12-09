@@ -362,6 +362,28 @@ func (s *Scheduler) stepLCMInto(nextSample, modelOutput []float32, timestep int,
 			nextSample[i] = float32(sqrtAlphaPrev*denoised + sqrtBetaPrev*noise)
 		}
 	}
+
+	if os.Getenv("RKNN_DEBUG_TENSORS") == "1" {
+		minM, maxM := modelOutput[0], modelOutput[0]
+		minN, maxN := nextSample[0], nextSample[0]
+		for i := range nextSample {
+			if modelOutput[i] < minM {
+				minM = modelOutput[i]
+			}
+			if modelOutput[i] > maxM {
+				maxM = modelOutput[i]
+			}
+			if nextSample[i] < minN {
+				minN = nextSample[i]
+			}
+			if nextSample[i] > maxN {
+				maxN = nextSample[i]
+			}
+		}
+		fmt.Fprintf(os.Stderr, "[DEBUG] LCM step=%d t=%d sqrtAlphaT=%.4f modelOut=[%.3f, %.3f] nextSample=[%.3f, %.3f]\n",
+			s.stepIndex, timestep, sqrtAlphaT, minM, maxM, minN, maxN)
+	}
+
 	return nextSample
 }
 

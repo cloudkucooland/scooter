@@ -222,7 +222,7 @@ func readPNGMetadata(r io.Reader) (map[string]string, error) {
 	return meta, nil
 }
 
-func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel, prompt, negativePrompt, outputPath string, steps int, seed int64, guidanceScale float32, progressFn func(step, total int)) (string, time.Duration, error) {
+func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel string, vaeScale float32, prompt, negativePrompt, outputPath string, steps int, seed int64, guidanceScale float32, progressFn func(step, total int)) (string, time.Duration, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return "", 0, fmt.Errorf("prompt is required")
@@ -255,9 +255,9 @@ func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel, promp
 	// Release active RKLLM CMA memory before loading UNet/VAE
 	rkllm.CloseRKLLMSession()
 
-	pipe, err := rknn.LoadPipelineWithOverrides(modelDir, vaeModel, unetModel, tok, steps)
+	pipe, err := rknn.LoadPipelineWithOverrides(modelDir, vaeModel, unetModel, vaeScale, tok, steps)
 	if err != nil {
-		return "", 0, fmt.Errorf("load RKNN pipeline from %s (vae: %s, unet: %s): %w", modelDir, vaeModel, unetModel, err)
+		return "", 0, fmt.Errorf("load RKNN pipeline from %s (vae: %s, unet: %s, scale: %.5f): %w", modelDir, vaeModel, unetModel, vaeScale, err)
 	}
 	defer pipe.Close()
 

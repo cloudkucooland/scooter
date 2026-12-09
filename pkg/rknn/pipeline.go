@@ -435,6 +435,7 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 		uncondEmbeds = nil
 	} else {
 		ids1, ids2 := p.Tok.EncodeDual(prompt)
+		logSDXLTokenizationDebug("prompt", prompt, ids1, ids2)
 		promptEmbeds, pooledEmbeds, err := p.encodeDualText(ids1, ids2)
 		if err != nil {
 			return nil, fmt.Errorf("text encoding failed: %w", err)
@@ -446,10 +447,13 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 				return nil, err
 			}
 			uncondIDs1, uncondIDs2 := p.Tok.EncodeDual(negativePrompt)
+			logSDXLTokenizationDebug("negative prompt", negativePrompt, uncondIDs1, uncondIDs2)
 			uncondPromptEmbeds, uncondPooledEmbeds, err = p.encodeDualText(uncondIDs1, uncondIDs2)
 			if err != nil {
 				return nil, fmt.Errorf("uncond text encoding failed: %w", err)
 			}
+		} else if os.Getenv("RKNN_DEBUG_TENSORS") == "1" && strings.TrimSpace(negativePrompt) != "" {
+			fmt.Fprintln(os.Stderr, "[DEBUG] negative prompt is not encoded because this pipeline does not use CFG")
 		}
 
 		latents, err = p.runDiffusionSDXL(ctx, promptEmbeds, pooledEmbeds, uncondPromptEmbeds, uncondPooledEmbeds, seed, progressFn)
@@ -468,6 +472,15 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 	}
 	runtime.GC()
 	return p.decodeVAE(latents)
+}
+
+func logSDXLTokenizationDebug(label, text string, ids1, ids2 []int32) {
+	if os.Getenv("RKNN_DEBUG_TENSORS") != "1" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "[DEBUG] %s text=%q\n", label, text)
+	fmt.Fprintf(os.Stderr, "[DEBUG] %s text_encoder token_ids=%v\n", label, ids1)
+	fmt.Fprintf(os.Stderr, "[DEBUG] %s text_encoder_2 token_ids=%v\n", label, ids2)
 }
 
 type ioBuffers struct {
@@ -743,6 +756,22 @@ func (p *Pipeline) encodeSingleText(ids []int32) ([]float32, error) {
 	if err != nil {
 		return nil, err
 	}
+	if os.Getenv("RKNN_DEBUG_TENSORS") == "1" {
+		for i, a := range attrs {
+			fmt.Fprintf(os.Stderr, "[DEBUG] text_encoder out[%d]: name=%q dims=%v len=%d\n", i, normalizedTensorName(a), a.Dims[:a.NDims], len(outs[i]))
+		}
+		if selected, selErr := selectCLIP1HiddenOutput(outs, attrs); selErr == nil {
+			var spikes []string
+			for idx, v := range selected {
+				if v > 50 || v < -50 {
+					tok := idx / 768
+					ch := idx % 768
+					spikes = append(spikes, fmt.Sprintf("tok=%d ch=%d val=%.2f", tok, ch, v))
+				}
+			}
+			fmt.Fprintf(os.Stderr, "[DEBUG] hidden1 |v|>50 count=%d (sample: %v)\n", len(spikes), spikes[:min(10, len(spikes))])
+		}
+	}
 	return selectCLIP1HiddenOutput(outs, attrs)
 }
 
@@ -758,6 +787,9 @@ func selectCLIP1HiddenOutput(outs [][]float32, attrs []TensorAttr) ([]float32, e
 	}
 
 	const sdxlCLIP1HiddenSize = clipMaxLength * 768
+	if penult, ok := selectPenultimateHiddenState(outs, attrs, sdxlCLIP1HiddenSize); ok {
+		return penult, nil
+	}
 	for i, out := range outs {
 		if len(out) == sdxlCLIP1HiddenSize && i < len(attrs) {
 			switch normalizedTensorName(attrs[i]) {
@@ -799,9 +831,35 @@ func selectCLIP2Outputs(outs [][]float32, attrs []TensorAttr) (hidden2, pooled [
 			if pooledIdx < 0 && len(out) == wantPooled {
 				pooledIdx = i
 			}
-		case "penultimate_hidden_state", "last_hidden_state", "hidden_states", "encoder_hidden_states":
+		case "penultimate_hidden_state":
 			if hiddenIdx < 0 && len(out) == wantHidden2 {
 				hiddenIdx = i
+			}
+		}
+	}
+	if hiddenIdx < 0 {
+		if penult, ok := selectPenultimateHiddenState(outs, attrs, wantHidden2); ok {
+			for i, out := range outs {
+				if len(out) == wantHidden2 && &out[0] == &penult[0] {
+					hiddenIdx = i
+					break
+				}
+			}
+		}
+	}
+	if hiddenIdx < 0 {
+		for i, out := range outs {
+			if i >= len(attrs) {
+				continue
+			}
+			switch normalizedTensorName(attrs[i]) {
+			case "last_hidden_state", "hidden_states", "encoder_hidden_states":
+				if len(out) == wantHidden2 {
+					hiddenIdx = i
+				}
+			}
+			if hiddenIdx >= 0 {
+				break
 			}
 		}
 	}
@@ -839,26 +897,93 @@ func concatSDXLTextEmbeddings(hidden1, hidden2 []float32) ([]float32, error) {
 	if want := seqLen * 1280; len(hidden2) != want {
 		return nil, fmt.Errorf("text_encoder_2 hidden output has %d values, expected %d (77x1280)", len(hidden2), want)
 	}
+
+	var maxAbs float32
+	if rawMax := strings.TrimSpace(os.Getenv("RKNN_CLIP1_MAX_ABS")); rawMax != "" {
+		v, err := strconv.ParseFloat(rawMax, 32)
+		if err != nil || v <= 0 {
+			return nil, fmt.Errorf("invalid RKNN_CLIP1_MAX_ABS %q", rawMax)
+		}
+		maxAbs = float32(v)
+	}
+
+	scale1 := float32(1.0)
+	if rawScale := strings.TrimSpace(os.Getenv("RKNN_CLIP1_SCALE")); rawScale != "" {
+		v, err := strconv.ParseFloat(rawScale, 32)
+		if err != nil || v <= 0 {
+			return nil, fmt.Errorf("invalid RKNN_CLIP1_SCALE %q", rawScale)
+		}
+		scale1 = float32(v)
+	}
+
 	promptEmbeds := make([]float32, seqLen*(768+1280))
 	for t := 0; t < seqLen; t++ {
-		copy(promptEmbeds[t*2048:t*2048+768], hidden1[t*768:(t+1)*768])
+		h1Src := hidden1[t*768 : (t+1)*768]
+		h1Dst := promptEmbeds[t*2048 : t*2048+768]
+		for i, v := range h1Src {
+			val := v * scale1
+			if maxAbs > 0 {
+				if val > maxAbs {
+					val = maxAbs
+				} else if val < -maxAbs {
+					val = -maxAbs
+				}
+			}
+			h1Dst[i] = val
+		}
 		copy(promptEmbeds[t*2048+768:(t+1)*2048], hidden2[t*1280:(t+1)*1280])
 	}
 	return promptEmbeds, nil
 }
 
+func splitSDXLTextEmbeddings(embeds []float32) (clip1, clip2 []float32, err error) {
+	const (
+		clip1Width = 768
+		clip2Width = 1280
+		totalWidth = clip1Width + clip2Width
+	)
+	if len(embeds) != clipMaxLength*totalWidth {
+		return nil, nil, fmt.Errorf("conditioning embeddings have %d values, expected %d (77x2048)",
+			len(embeds), clipMaxLength*totalWidth)
+	}
+
+	clip1 = make([]float32, clipMaxLength*clip1Width)
+	clip2 = make([]float32, clipMaxLength*clip2Width)
+	for token := 0; token < clipMaxLength; token++ {
+		src := embeds[token*totalWidth : (token+1)*totalWidth]
+		copy(clip1[token*clip1Width:(token+1)*clip1Width], src[:clip1Width])
+		copy(clip2[token*clip2Width:(token+1)*clip2Width], src[clip1Width:])
+	}
+	return clip1, clip2, nil
+}
+
+type sdxlTextEncoding struct {
+	hidden1      []float32
+	hidden2      []float32
+	pooledEmbeds []float32
+	promptEmbeds []float32
+}
+
 func (p *Pipeline) encodeDualText(ids1, ids2 []int32) (promptEmbeds []float32, pooledEmbeds []float32, err error) {
+	encoded, err := p.encodeDualTextDetailed(ids1, ids2)
+	if err != nil {
+		return nil, nil, err
+	}
+	return encoded.promptEmbeds, encoded.pooledEmbeds, nil
+}
+
+func (p *Pipeline) encodeDualTextDetailed(ids1, ids2 []int32) (sdxlTextEncoding, error) {
 	if len(ids2) != clipMaxLength {
-		return nil, nil, fmt.Errorf("text_encoder_2 input has %d token IDs, expected %d", len(ids2), clipMaxLength)
+		return sdxlTextEncoding{}, fmt.Errorf("text_encoder_2 input has %d token IDs, expected %d", len(ids2), clipMaxLength)
 	}
 	hidden1, err := p.encodeSingleText(ids1)
 	if err != nil {
-		return nil, nil, err
+		return sdxlTextEncoding{}, err
 	}
 
 	enc2, err := p.openSubmodel("text_encoder_2")
 	if err != nil {
-		return nil, nil, err
+		return sdxlTextEncoding{}, err
 	}
 	defer func() { _ = enc2.Close() }()
 
@@ -866,18 +991,63 @@ func (p *Pipeline) encodeDualText(ids1, ids2 []int32) (promptEmbeds []float32, p
 		return writeTokenIDsToMem(mem, attr, ids2)
 	})
 	if err != nil {
-		return nil, nil, err
+		return sdxlTextEncoding{}, err
 	}
 
 	hidden2, pooledEmbeds, err := selectCLIP2Outputs(outs2, attrs2)
 	if err != nil {
-		return nil, nil, err
+		return sdxlTextEncoding{}, err
 	}
-	promptEmbeds, err = concatSDXLTextEmbeddings(hidden1, hidden2)
+
+	if os.Getenv("RKNN_DEBUG_TENSORS") == "1" {
+		logTensorStats := func(label string, v []float32) {
+			if len(v) == 0 {
+				return
+			}
+			minV, maxV, sum, sumSq := v[0], v[0], 0.0, 0.0
+			for _, x := range v {
+				if x < minV {
+					minV = x
+				}
+				if x > maxV {
+					maxV = x
+				}
+				fx := float64(x)
+				sum += fx
+				sumSq += fx * fx
+			}
+			mean := sum / float64(len(v))
+			std := math.Sqrt(math.Max(0, sumSq/float64(len(v))-mean*mean))
+			fmt.Fprintf(os.Stderr, "[DEBUG] %s: len=%d min=%.4f max=%.4f mean=%.4f std=%.4f\n", label, len(v), minV, maxV, mean, std)
+		}
+		for i, a := range attrs2 {
+			fmt.Fprintf(os.Stderr, "[DEBUG] text_encoder_2 out[%d]: name=%q dims=%v len=%d\n", i, normalizedTensorName(a), a.Dims[:a.NDims], len(outs2[i]))
+		}
+		logTensorStats("hidden1", hidden1)
+		logTensorStats("hidden2", hidden2)
+		logTensorStats("pooledEmbeds", pooledEmbeds)
+	}
+
+	promptEmbeds, err := concatSDXLTextEmbeddings(hidden1, hidden2)
 	if err != nil {
-		return nil, nil, err
+		return sdxlTextEncoding{}, err
 	}
-	return promptEmbeds, pooledEmbeds, nil
+	if os.Getenv("RKNN_DEBUG_TENSORS") == "1" {
+		fmt.Fprintf(os.Stderr, "[DEBUG] conditioning prompt_embeds: %s\n", ComputeTensorStats(promptEmbeds))
+		fmt.Fprintf(os.Stderr, "[DEBUG] conditioning pooled_embeds: %s\n", ComputeTensorStats(pooledEmbeds))
+		conditioned1, conditioned2, err := splitSDXLTextEmbeddings(promptEmbeds)
+		if err != nil {
+			return sdxlTextEncoding{}, err
+		}
+		fmt.Fprintf(os.Stderr, "[DEBUG] conditioning CLIP1 (after scale/clamp): %s\n", ComputeTensorStats(conditioned1))
+		fmt.Fprintf(os.Stderr, "[DEBUG] conditioning CLIP2: %s\n", ComputeTensorStats(conditioned2))
+	}
+	return sdxlTextEncoding{
+		hidden1:      hidden1,
+		hidden2:      hidden2,
+		pooledEmbeds: pooledEmbeds,
+		promptEmbeds: promptEmbeds,
+	}, nil
 }
 
 func (p *Pipeline) initLatents(seed int64) ([]float32, int, int) {
@@ -1548,15 +1718,19 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 	defer func() { _ = vae.Close() }()
 
 	scaleFactor := p.VAEScale
-	if scaleFactor == 0 {
+	if p.VAEScaleOverride > 0 {
+		scaleFactor = p.VAEScaleOverride
+	} else if scaleFactor == 0 {
 		scaleFactor = sdxlVAEScaleFactor
 	}
-	if rawScale := strings.TrimSpace(os.Getenv("RKNN_VAE_SCALE_FACTOR")); rawScale != "" {
-		v, err := strconv.ParseFloat(rawScale, 32)
-		if err != nil || v <= 0 {
-			return nil, fmt.Errorf("VAE decode failed: invalid RKNN_VAE_SCALE_FACTOR %q", rawScale)
+	if p.VAEScaleOverride <= 0 {
+		if rawScale := strings.TrimSpace(os.Getenv("RKNN_VAE_SCALE_FACTOR")); rawScale != "" {
+			v, err := strconv.ParseFloat(rawScale, 32)
+			if err != nil || v <= 0 {
+				return nil, fmt.Errorf("VAE decode failed: invalid RKNN_VAE_SCALE_FACTOR %q", rawScale)
+			}
+			scaleFactor = float32(v)
 		}
-		scaleFactor = float32(v)
 	}
 
 	invScale := float32(1.0) / scaleFactor
@@ -2045,4 +2219,45 @@ func getGuidanceScaleEmbedding(guidanceScale float32) []float32 {
 		emb[i+halfDim] = float32(math.Cos(angle))
 	}
 	return emb
+}
+
+func parseHiddenStateLayerIndex(name string) (int, bool) {
+	const prefix = "hidden_states."
+	if !strings.HasPrefix(name, prefix) {
+		return -1, false
+	}
+	suffix := strings.TrimPrefix(name, prefix)
+	if suffix == "" || strings.Contains(suffix, ".") {
+		return -1, false
+	}
+	idx, err := strconv.Atoi(suffix)
+	if err != nil || idx < 0 {
+		return -1, false
+	}
+	return idx, true
+}
+
+func selectPenultimateHiddenState(outs [][]float32, attrs []TensorAttr, wantLen int) ([]float32, bool) {
+	maxIdx := -1
+	for i, out := range outs {
+		if i >= len(attrs) || len(out) != wantLen {
+			continue
+		}
+		if idx, ok := parseHiddenStateLayerIndex(normalizedTensorName(attrs[i])); ok && idx > maxIdx {
+			maxIdx = idx
+		}
+	}
+	if maxIdx < 2 {
+		return nil, false
+	}
+	wantIdx := maxIdx - 2
+	for i, out := range outs {
+		if i >= len(attrs) || len(out) != wantLen {
+			continue
+		}
+		if idx, ok := parseHiddenStateLayerIndex(normalizedTensorName(attrs[i])); ok && idx == wantIdx {
+			return out, true
+		}
+	}
+	return nil, false
 }
