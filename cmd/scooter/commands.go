@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
-	tea "charm.land/bubbletea/v2"
 )
 
 func compressHistoryCmd(modelName string, history []Message, force bool, generation uint64) tea.Cmd {
@@ -53,9 +53,9 @@ func statusCmd(modelName, imagegenmodel, visionmodel string) tea.Cmd {
 	}
 }
 
-func imagineCmd(prompt, negativePrompt, outputPath, modelDir string, steps int, seed int64, guidanceScale float32) tea.Cmd {
+func imagineCmd(prompt, negativePrompt, outputPath, modelDir, vaeModel, unetModel string, steps int, seed int64, guidanceScale float32) tea.Cmd {
 	return func() tea.Msg {
-		summary, elapsed, err := generateImageFile(context.Background(), modelDir, prompt, negativePrompt, outputPath, steps, seed, guidanceScale, nil)
+		summary, elapsed, err := generateImageFile(context.Background(), modelDir, vaeModel, unetModel, prompt, negativePrompt, outputPath, steps, seed, guidanceScale, nil)
 		return ImageGeneratedMessage{
 			Summary:  summary,
 			Duration: elapsed,

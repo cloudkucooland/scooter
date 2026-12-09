@@ -25,12 +25,13 @@ const (
 )
 
 type Pipeline struct {
-	ModelDir      string
-	VAEModel      string
-	UNetModel     string
-	Tok           *Tokenizer
-	Sched         *Scheduler
-	GuidanceScale float32
+	ModelDir         string
+	VAEModel         string
+	UNetModel        string
+	VAEScaleOverride float32
+	Tok              *Tokenizer
+	Sched            *Scheduler
+	GuidanceScale    float32
 
 	IsSD15       bool
 	UseCFG       bool
@@ -49,12 +50,12 @@ type Pipeline struct {
 // scheduler mode, tensor dimensions, and layouts without keeping all submodels
 // resident in NPU/CMA memory simultaneously.
 func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error) {
-	return LoadPipelineWithOverrides(modelDir, "", "", tok, steps)
+	return LoadPipelineWithOverrides(modelDir, "", "", 0, tok, steps)
 }
 
-// LoadPipelineWithOverrides validates the RKNN model directory and optional VAE/UNet model overrides,
+// LoadPipelineWithOverrides validates the RKNN model directory and optional VAE/UNet model and VAE scale overrides,
 // probing architecture, scheduler mode, tensor dimensions, and layouts.
-func LoadPipelineWithOverrides(modelDir, vaeModel, unetModel string, tok *Tokenizer, steps int) (*Pipeline, error) {
+func LoadPipelineWithOverrides(modelDir, vaeModel, unetModel string, vaeScale float32, tok *Tokenizer, steps int) (*Pipeline, error) {
 	if tok == nil {
 		return nil, fmt.Errorf("tokenizer is required")
 	}
@@ -62,11 +63,12 @@ func LoadPipelineWithOverrides(modelDir, vaeModel, unetModel string, tok *Tokeni
 	modelDir = GetRKNNModelPath(modelDir)
 
 	p := &Pipeline{
-		ModelDir:  modelDir,
-		VAEModel:  vaeModel,
-		UNetModel: unetModel,
-		Tok:       tok,
-		VAEScale:  sdxlVAEScaleFactor,
+		ModelDir:         modelDir,
+		VAEModel:         vaeModel,
+		UNetModel:        unetModel,
+		VAEScaleOverride: vaeScale,
+		Tok:              tok,
+		VAEScale:         sdxlVAEScaleFactor,
 	}
 
 	// Detect SD 1.5 vs SDXL by checking for text_encoder_2/model.rknn.

@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
 	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"codeberg.org/indievisible/scooter/pkg/rknn"
-	"charm.land/bubbles/v2/textarea"
-	tea "charm.land/bubbletea/v2"
 )
 
 func (m model) Init() tea.Cmd {
@@ -826,7 +826,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		if raw == input {
 			raw = strings.TrimPrefix(input, "/image")
 		}
-		prompt, outPath, steps, seed, guidanceScale, negativePrompt, parseErr := parseImagineCommandArgs(strings.TrimSpace(raw))
+		prompt, outPath, steps, seed, guidanceScale, negativePrompt, modelPath, vaeModelPath, unetModelPath, parseErr := parseImagineCommandArgs(strings.TrimSpace(raw))
 		if parseErr != nil {
 			m.chatHistory = append(m.chatHistory, Message{Role: "system", Content: parseErr.Error()})
 			m.refreshViewport()
@@ -835,7 +835,7 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		if prompt == "" {
 			m.chatHistory = append(m.chatHistory, Message{
 				Role:    "system",
-				Content: "Usage: /imagine [--out FILE.png] [--steps 4] [--seed 123] [--guidance 1.5] [--negative \"TEXT|none\"] <prompt>",
+				Content: "Usage: /imagine [--model MODEL] [--vae-model VAE] [--unet-model UNET] [--out FILE.png] [--steps 4] [--seed 123] [--guidance 1.5] [--negative \"TEXT|none\"] <prompt>",
 			})
 			m.refreshViewport()
 			return nil
@@ -845,7 +845,10 @@ func (m *model) handleCommand(input string) tea.Cmd {
 		m.saveMessage(userMsg)
 		m.isGeneratingImage = true
 		m.refreshViewport()
-		return imagineCmd(prompt, negativePrompt, outPath, m.rknnModel, steps, seed, guidanceScale)
+		if modelPath == "" {
+			modelPath = m.rknnModel
+		}
+		return imagineCmd(prompt, negativePrompt, outPath, modelPath, vaeModelPath, unetModelPath, steps, seed, guidanceScale)
 	}
 
 	userMsg := Message{Role: "user", Content: input}
@@ -986,7 +989,7 @@ func removePromptCacheFiles() {
 	}
 }
 
-func parseImagineCommandArgs(raw string) (prompt, outPath string, steps int, seed int64, guidanceScale float32, negativePrompt string, err error) {
+func parseImagineCommandArgs(raw string) (prompt, outPath string, steps int, seed int64, guidanceScale float32, negativePrompt, modelPath, vaeModelPath, unetModelPath string, err error) {
 	steps = 0 // use model's default
 	var promptParts []string
 	for len(raw) > 0 {
@@ -997,7 +1000,7 @@ func parseImagineCommandArgs(raw string) (prompt, outPath string, steps int, see
 		if raw[0] == '\'' || raw[0] == '"' {
 			value, rest, ok := consumeQuotedArg(raw)
 			if !ok {
-				return "", "", steps, 0, 0, "", fmt.Errorf("unterminated quote in /imagine arguments")
+				return "", "", steps, 0, 0, "", "", "", "", fmt.Errorf("unterminated quote in /imagine arguments")
 			}
 			promptParts = append(promptParts, value)
 			raw = rest
@@ -1006,10 +1009,10 @@ func parseImagineCommandArgs(raw string) (prompt, outPath string, steps int, see
 		field, rest := splitFirstField(raw)
 		raw = rest
 		switch field {
-		case "--out", "-o", "--steps", "-s", "--seed", "--guidance", "-g", "--guidance-scale", "--negative", "-n":
+		case "--out", "-o", "--steps", "-s", "--seed", "--guidance", "-g", "--guidance-scale", "--negative", "-n", "--model", "-m", "--vae-model", "--vae", "--unet-model", "--unet":
 			value, next, valueErr := consumeOptionValue(raw)
 			if valueErr != nil {
-				return "", "", steps, 0, 0, "", fmt.Errorf("%s", valueErr)
+				return "", "", steps, 0, 0, "", "", "", "", fmt.Errorf("%s", valueErr)
 			}
 			raw = next
 			switch field {
@@ -1018,28 +1021,34 @@ func parseImagineCommandArgs(raw string) (prompt, outPath string, steps int, see
 			case "--steps", "-s":
 				steps, err = strconv.Atoi(value)
 				if err != nil {
-					return "", "", steps, 0, 0, "", fmt.Errorf("invalid --steps value %q", value)
+					return "", "", steps, 0, 0, "", "", "", "", fmt.Errorf("invalid --steps value %q", value)
 				}
 			case "--seed":
 				seed, err = strconv.ParseInt(value, 10, 64)
 				if err != nil {
-					return "", "", steps, 0, 0, "", fmt.Errorf("invalid --seed value %q", value)
+					return "", "", steps, 0, 0, "", "", "", "", fmt.Errorf("invalid --seed value %q", value)
 				}
 			case "--guidance", "-g", "--guidance-scale":
 				var parsed float64
 				parsed, err = strconv.ParseFloat(value, 32)
 				if err != nil {
-					return "", "", steps, 0, 0, "", fmt.Errorf("invalid --guidance value %q", value)
+					return "", "", steps, 0, 0, "", "", "", "", fmt.Errorf("invalid --guidance value %q", value)
 				}
 				guidanceScale = float32(parsed)
 			case "--negative", "-n":
 				negativePrompt = value
+			case "--model", "-m":
+				modelPath = value
+			case "--vae-model", "--vae":
+				vaeModelPath = value
+			case "--unet-model", "--unet":
+				unetModelPath = value
 			}
 		default:
 			promptParts = append(promptParts, field)
 		}
 	}
-	return strings.Join(promptParts, " "), outPath, steps, seed, guidanceScale, negativePrompt, nil
+	return strings.Join(promptParts, " "), outPath, steps, seed, guidanceScale, negativePrompt, modelPath, vaeModelPath, unetModelPath, nil
 }
 
 func splitFirstField(raw string) (field, rest string) {

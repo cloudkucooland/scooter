@@ -693,6 +693,18 @@ func getImageTools() []Tool {
 							Type:        "string",
 							Description: "Detailed visual description of the image to generate.",
 						},
+						"model": {
+							Type:        "string",
+							Description: "Optional RKNN image generation model path or name override.",
+						},
+						"vae_model": {
+							Type:        "string",
+							Description: "Optional RKNN VAE model path or file override (uses main model's VAE if absent).",
+						},
+						"unet_model": {
+							Type:        "string",
+							Description: "Optional RKNN UNet model path or file override.",
+						},
 						"output_path": {
 							Type:        "string",
 							Description: "Optional output PNG file path relative to the working directory (defaults to scooter_<timestamp>.png).",
@@ -741,6 +753,8 @@ func getImageTools() []Tool {
 type GenerateImageArgs struct {
 	Prompt        string        `json:"prompt"`
 	Model         string        `json:"model,omitempty"`
+	VaeModel      string        `json:"vae_model,omitempty"`
+	UnetModel     string        `json:"unet_model,omitempty"`
 	OutputPath    string        `json:"output_path,omitempty"`
 	Steps         FlexibleInt   `json:"steps,omitempty"`
 	Seed          int64         `json:"seed,omitempty"`

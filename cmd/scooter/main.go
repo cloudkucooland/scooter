@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
-	tea "charm.land/bubbletea/v2"
 	"github.com/urfave/cli/v3"
 )
 
@@ -333,6 +333,16 @@ func main() {
 				Value:   "",
 				Usage:   "Negative prompt for CFG/Euler models (empty = built-in default, 'none' = blank)",
 			},
+			&cli.StringFlag{
+				Name:    "vae-model",
+				Aliases: []string{"vae"},
+				Usage:   "RKNN VAE model path or file override for --imagine",
+			},
+			&cli.StringFlag{
+				Name:    "unet-model",
+				Aliases: []string{"unet"},
+				Usage:   "RKNN UNet model path or file override for --imagine",
+			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.Bool("debug") {
@@ -389,9 +399,20 @@ func main() {
 
 			imaginePrompt := cmd.String("imagine")
 			if imaginePrompt != "" {
+				modelArg := cmd.String("model")
+				if modelArg == "" {
+					modelArg = cmd.String("imagegen-model")
+				}
+				if modelArg == "" {
+					modelArg = config.GetConfiguredRKNNModel()
+				}
+				vaeArg := cmd.String("vae-model")
+				unetArg := cmd.String("unet-model")
 				summary, elapsed, err := generateImageFile(
 					context.Background(),
-					config.GetConfiguredRKNNModel(),
+					modelArg,
+					vaeArg,
+					unetArg,
 					imaginePrompt,
 					cmd.String("negative"),
 					cmd.String("output"),

@@ -5,12 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"codeberg.org/indievisible/scooter/pkg/config"
-	"codeberg.org/indievisible/scooter/pkg/rkllm"
-	"codeberg.org/indievisible/scooter/pkg/rknn"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2"
 	"charm.land/lipgloss/v2"
+	"codeberg.org/indievisible/scooter/pkg/config"
+	"codeberg.org/indievisible/scooter/pkg/rkllm"
+	"codeberg.org/indievisible/scooter/pkg/rknn"
 )
 
 func (m model) renderStatusBar() string {

@@ -6,11 +6,11 @@ import (
 	"reflect"
 	"strings"
 
-	"codeberg.org/indievisible/scooter/pkg/config"
-	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	"charm.land/lipgloss/v2"
+	"codeberg.org/indievisible/scooter/pkg/config"
+	"codeberg.org/indievisible/scooter/pkg/rkllm"
 )
 
 var (
