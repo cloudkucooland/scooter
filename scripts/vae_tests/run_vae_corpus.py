@@ -2,12 +2,12 @@
 """Capture a fixed SDXL latent corpus on RKNN and compare it with ONNX.
 
 Full capture:
-    python run_vae_corpus.py --model-dir /path/to/rknn-models \\
-        --onnx /path/to/vae_decoder/model.onnx --corpus-dir /tmp/sdxl-vae-corpus
+    python run_vae_corpus.py --model-dir /path/to/rknn-models \
+        --onnx /path/to/vae_decoder/model.onnx --corpus-dir /export/data/3588-debugging/sdxl-vae-corpus
 
-Compare saved outputs without running the NPU again:
-    python run_vae_corpus.py --model-dir unused --onnx /path/to/model.onnx \\
-        --corpus-dir /tmp/sdxl-vae-corpus --compare-only --rknn-layout nchw
+    Compare saved outputs without running the NPU again:
+    python run_vae_corpus.py --model-dir unused --onnx /path/to/model.onnx \
+        --corpus-dir /export/data/3588-debugging/sdxl-vae-corpus --compare-only --rknn-layout nchw
 """
 
 import argparse

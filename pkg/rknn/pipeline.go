@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -19,11 +20,14 @@ import (
 
 const (
 	sdxlVAEScaleFactor float32 = 0.13025
+	// sdxlVAEScaleFactor float32 = 0.10025 // SCB testing a theory
 	sd15VAEScaleFactor float32 = 0.18215
 )
 
 type Pipeline struct {
 	ModelDir      string
+	VAEModel      string
+	UNetModel     string
 	Tok           *Tokenizer
 	Sched         *Scheduler
 	GuidanceScale float32
@@ -45,14 +49,24 @@ type Pipeline struct {
 // scheduler mode, tensor dimensions, and layouts without keeping all submodels
 // resident in NPU/CMA memory simultaneously.
 func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error) {
+	return LoadPipelineWithOverrides(modelDir, "", "", tok, steps)
+}
+
+// LoadPipelineWithOverrides validates the RKNN model directory and optional VAE/UNet model overrides,
+// probing architecture, scheduler mode, tensor dimensions, and layouts.
+func LoadPipelineWithOverrides(modelDir, vaeModel, unetModel string, tok *Tokenizer, steps int) (*Pipeline, error) {
 	if tok == nil {
 		return nil, fmt.Errorf("tokenizer is required")
 	}
 
+	modelDir = GetRKNNModelPath(modelDir)
+
 	p := &Pipeline{
-		ModelDir: modelDir,
-		Tok:      tok,
-		VAEScale: sdxlVAEScaleFactor,
+		ModelDir:  modelDir,
+		VAEModel:  vaeModel,
+		UNetModel: unetModel,
+		Tok:       tok,
+		VAEScale:  sdxlVAEScaleFactor,
 	}
 
 	// Detect SD 1.5 vs SDXL by checking for text_encoder_2/model.rknn.
@@ -65,7 +79,7 @@ func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error)
 		p.VAEScale = sd15VAEScaleFactor
 	}
 
-	requiredSubmodels := []string{"text_encoder", "unet", "vae_decoder"}
+	requiredSubmodels := []string{"text_encoder"}
 	if !p.IsSD15 {
 		requiredSubmodels = append(requiredSubmodels, "text_encoder_2")
 	}
@@ -78,6 +92,26 @@ func LoadPipeline(modelDir string, tok *Tokenizer, steps int) (*Pipeline, error)
 		if info.IsDir() {
 			return nil, fmt.Errorf("required %s model path is a directory: %s", submodel, path)
 		}
+	}
+
+	unetPath := filepath.Join(modelDir, "unet", "model.rknn")
+	if unetModel != "" {
+		unetPath = resolveSubmodelPath(modelDir, unetModel, "unet")
+	}
+	if info, err := os.Stat(unetPath); err != nil {
+		return nil, fmt.Errorf("stat unet model %s: %w", unetPath, err)
+	} else if info.IsDir() {
+		return nil, fmt.Errorf("unet model path is a directory: %s", unetPath)
+	}
+
+	vaePath := filepath.Join(modelDir, "vae_decoder", "model.rknn")
+	if vaeModel != "" {
+		vaePath = resolveSubmodelPath(modelDir, vaeModel, "vae_decoder")
+	}
+	if info, err := os.Stat(vaePath); err != nil {
+		return nil, fmt.Errorf("stat vae model %s: %w", vaePath, err)
+	} else if info.IsDir() {
+		return nil, fmt.Errorf("vae model path is a directory: %s", vaePath)
 	}
 
 	// Probe UNet input resolution, layout, and input/output counts.
@@ -278,7 +312,23 @@ func validateVAE4DTensorDims(attr TensorAttr, wantC, wantH, wantW int, kind stri
 
 func (p *Pipeline) openSubmodel(sub string) (*RKNNContext, error) {
 	ctx := &RKNNContext{}
-	path := filepath.Join(p.ModelDir, sub, "model.rknn")
+	var path string
+	switch sub {
+	case "unet":
+		if p.UNetModel != "" {
+			path = resolveSubmodelPath(p.ModelDir, p.UNetModel, "unet")
+		} else {
+			path = filepath.Join(p.ModelDir, "unet", "model.rknn")
+		}
+	case "vae_decoder":
+		if p.VAEModel != "" {
+			path = resolveSubmodelPath(p.ModelDir, p.VAEModel, "vae_decoder")
+		} else {
+			path = filepath.Join(p.ModelDir, "vae_decoder", "model.rknn")
+		}
+	default:
+		path = filepath.Join(p.ModelDir, sub, "model.rknn")
+	}
 	if err := ctx.Init(path); err != nil {
 		return nil, err
 	}
@@ -287,6 +337,53 @@ func (p *Pipeline) openSubmodel(sub string) (*RKNNContext, error) {
 		return nil, err
 	}
 	return ctx, nil
+}
+
+func resolveSubmodelPath(baseDir, override, subName string) string {
+	clean := strings.TrimSpace(override)
+	if clean == "" {
+		return filepath.Join(baseDir, subName, "model.rknn")
+	}
+	if info, err := os.Stat(clean); err == nil {
+		if !info.IsDir() {
+			abs, _ := filepath.Abs(clean)
+			return abs
+		}
+		subPath := filepath.Join(clean, subName, "model.rknn")
+		if _, err := os.Stat(subPath); err == nil {
+			abs, _ := filepath.Abs(subPath)
+			return abs
+		}
+		modelPath := filepath.Join(clean, "model.rknn")
+		if _, err := os.Stat(modelPath); err == nil {
+			abs, _ := filepath.Abs(modelPath)
+			return abs
+		}
+	}
+	relPath := filepath.Join(baseDir, clean)
+	if info, err := os.Stat(relPath); err == nil {
+		if !info.IsDir() {
+			abs, _ := filepath.Abs(relPath)
+			return abs
+		}
+		subPath := filepath.Join(relPath, subName, "model.rknn")
+		if _, err := os.Stat(subPath); err == nil {
+			abs, _ := filepath.Abs(subPath)
+			return abs
+		}
+		modelPath := filepath.Join(relPath, "model.rknn")
+		if _, err := os.Stat(modelPath); err == nil {
+			abs, _ := filepath.Abs(modelPath)
+			return abs
+		}
+	}
+	resolvedModel := GetRKNNModelPath(clean)
+	subPath := filepath.Join(resolvedModel, subName, "model.rknn")
+	if _, err := os.Stat(subPath); err == nil {
+		return subPath
+	}
+	abs, _ := filepath.Abs(clean)
+	return abs
 }
 
 func (p *Pipeline) Close() {}
@@ -1452,21 +1549,50 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 	if scaleFactor == 0 {
 		scaleFactor = sdxlVAEScaleFactor
 	}
+	if rawScale := strings.TrimSpace(os.Getenv("RKNN_VAE_SCALE_FACTOR")); rawScale != "" {
+		v, err := strconv.ParseFloat(rawScale, 32)
+		if err != nil || v <= 0 {
+			return nil, fmt.Errorf("VAE decode failed: invalid RKNN_VAE_SCALE_FACTOR %q", rawScale)
+		}
+		scaleFactor = float32(v)
+	}
+
 	invScale := float32(1.0) / scaleFactor
+
+	var clampMax float32
+	if rawClamp := strings.TrimSpace(os.Getenv("RKNN_VAE_CLAMP_MAX")); rawClamp != "" {
+		v, err := strconv.ParseFloat(rawClamp, 32)
+		if err != nil || v <= 0 {
+			return nil, fmt.Errorf("VAE decode failed: invalid RKNN_VAE_CLAMP_MAX %q", rawClamp)
+		}
+		clampMax = float32(v)
+	}
+
+	clampVal := func(v float32) float32 {
+		if clampMax > 0 {
+			if v > clampMax {
+				return clampMax
+			}
+			if v < -clampMax {
+				return -clampMax
+			}
+		}
+		return v
+	}
 
 	scaled := make([]float32, len(latents))
 	if p.VAEInIsNHWC {
 		plane := latentH * latentW
 		for hw := 0; hw < plane; hw++ {
 			dst := hw * 4
-			scaled[dst+0] = latents[0*plane+hw] * invScale
-			scaled[dst+1] = latents[1*plane+hw] * invScale
-			scaled[dst+2] = latents[2*plane+hw] * invScale
-			scaled[dst+3] = latents[3*plane+hw] * invScale
+			scaled[dst+0] = clampVal(latents[0*plane+hw]) * invScale
+			scaled[dst+1] = clampVal(latents[1*plane+hw]) * invScale
+			scaled[dst+2] = clampVal(latents[2*plane+hw]) * invScale
+			scaled[dst+3] = clampVal(latents[3*plane+hw]) * invScale
 		}
 	} else {
 		for i, v := range latents {
-			scaled[i] = v * invScale
+			scaled[i] = clampVal(v) * invScale
 		}
 	}
 
@@ -1487,6 +1613,19 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 	}
 	runtime.KeepAlive(scaled)
 
+	if dumpDir := os.Getenv("RKNN_VAE_DUMP_DIR"); dumpDir != "" {
+		if err := os.MkdirAll(dumpDir, 0o755); err != nil {
+			return nil, fmt.Errorf("VAE decode failed: mkdir dump dir %s: %w", dumpDir, err)
+		}
+		nchwIn := scaled
+		if p.VAEInIsNHWC {
+			nchwIn = nhwcToNCHW4(scaled, latentH, latentW)
+		}
+		if err := SaveFloat32Bin(filepath.Join(dumpDir, "vae_in_nchw.bin"), nchwIn); err != nil {
+			return nil, fmt.Errorf("VAE decode failed: save vae_in_nchw.bin: %w", err)
+		}
+	}
+
 	if err := bufs.runOnly(); err != nil {
 		return nil, fmt.Errorf("VAE decode failed: %w", err)
 	}
@@ -1494,6 +1633,28 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 	if err != nil {
 		return nil, fmt.Errorf("VAE decode failed: %w", err)
 	}
+
+	if dumpDir := os.Getenv("RKNN_VAE_DUMP_DIR"); dumpDir != "" {
+		rawOut, err := tensorMemToFloat32(bufs.outMems[0], bufs.outputsAttr[0])
+		if err != nil {
+			return nil, fmt.Errorf("VAE decode failed: read dump output: %w", err)
+		}
+		nchwOut := rawOut
+		if p.VAEIsNHWC {
+			nchwOut = make([]float32, len(rawOut))
+			plane := p.Width * p.Height
+			for idx := 0; idx < plane; idx++ {
+				srcOff := idx * 3
+				nchwOut[0*plane+idx] = rawOut[srcOff+0]
+				nchwOut[1*plane+idx] = rawOut[srcOff+1]
+				nchwOut[2*plane+idx] = rawOut[srcOff+2]
+			}
+		}
+		if err := SaveFloat32Bin(filepath.Join(dumpDir, "vae_out_nchw.bin"), nchwOut); err != nil {
+			return nil, fmt.Errorf("VAE decode failed: save vae_out_nchw.bin: %w", err)
+		}
+	}
+
 	return img, nil
 }
 

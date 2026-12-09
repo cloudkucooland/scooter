@@ -2,7 +2,9 @@ package rknn
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -70,6 +72,37 @@ func TestSDXLVAELatentCorpus(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(caseDir, "vae_raw_out.bin")); err != nil {
 				t.Fatalf("expected raw RKNN VAE output in %s: %v", caseDir, err)
 			}
+
+			validateFloat32Bin := func(path string, wantElems int) {
+				t.Helper()
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("read float32 output %s: %v", path, err)
+				}
+				if len(data) != wantElems*4 {
+					t.Fatalf("%s size = %d bytes, want %d bytes (%d float32 elements)",
+						path, len(data), wantElems*4, wantElems)
+				}
+				nanCount, infCount := 0, 0
+				for i := 0; i < wantElems; i++ {
+					v := math.Float32frombits(binary.LittleEndian.Uint32(data[i*4 : i*4+4]))
+					if math.IsNaN(float64(v)) {
+						nanCount++
+					}
+					if math.IsInf(float64(v), 0) {
+						infCount++
+					}
+				}
+				if nanCount != 0 || infCount != 0 {
+					t.Fatalf("%s contains non-finite values: nan=%d inf=%d", path, nanCount, infCount)
+				}
+			}
+
+			validateFloat32Bin(latentPath, 4*(pipe.Height/8)*(pipe.Width/8))
+			validateFloat32Bin(
+				filepath.Join(caseDir, "vae_raw_out.bin"),
+				3*pipe.Height*pipe.Width,
+			)
 			metadata := struct {
 				Prompt           string  `json:"prompt"`
 				Seed             int64   `json:"seed"`

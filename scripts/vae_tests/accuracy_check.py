@@ -30,7 +30,7 @@ def main() -> None:
     parser.add_argument(
         "--input-bin",
         required=True,
-        help="Path to raw float32 NCHW input binary (e.g. /tmp/vae_input_nchw.bin)",
+        help="Path to raw float32 NCHW input binary (e.g. /export/data/3588-debugging/vae_input_nchw.bin)",
     )
     parser.add_argument(
         "--input-shape",

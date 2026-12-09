@@ -6,12 +6,39 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 	"unsafe"
 )
 
 const defaultVAESmokeModel = "/home/scot/3588-stuff/rknn-models/vae-opt0/vae_decoder/model.rknn"
+
+func vaeEnvFloat(t *testing.T, name string, defaultValue float64) float64 {
+	t.Helper()
+	raw := os.Getenv(name)
+	if raw == "" {
+		return defaultValue
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+		t.Fatalf("invalid %s=%q: want a non-negative finite number", name, raw)
+	}
+	return value
+}
+
+func vaeEnvInt(t *testing.T, name string, defaultValue int) int {
+	t.Helper()
+	raw := os.Getenv(name)
+	if raw == "" {
+		return defaultValue
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		t.Fatalf("invalid %s=%q: want a non-negative integer", name, raw)
+	}
+	return value
+}
 
 type DiffStats struct {
 	Count   int
@@ -147,6 +174,20 @@ func TestVAEDecodeSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tensorMemToFloat32: %v", err)
 	}
+
+	outChannels, outHeight, outWidth := 3, 1024, 1024
+	outAttr := bufs.outputsAttr[0]
+	if outAttr.NDims == 4 {
+		if outAttr.Fmt == RKNN_TENSOR_NHWC {
+			outHeight, outWidth, outChannels = int(outAttr.Dims[1]), int(outAttr.Dims[2]), int(outAttr.Dims[3])
+		} else {
+			outChannels, outHeight, outWidth = int(outAttr.Dims[1]), int(outAttr.Dims[2]), int(outAttr.Dims[3])
+		}
+	}
+	expectedOutElems := outChannels * outHeight * outWidth
+	if len(rawOut) != expectedOutElems {
+		t.Fatalf("VAE output length %d, want %d (%dx%dx%d)", len(rawOut), expectedOutElems, outChannels, outHeight, outWidth)
+	}
 	stats := ComputeTensorStats(rawOut)
 	t.Logf("vae_decoder run elapsed=%s stats=%s", elapsed, stats.String())
 
@@ -162,21 +203,30 @@ func TestVAEDecodeSmoke(t *testing.T) {
 		if len(refOut) != len(rawOut) {
 			t.Fatalf("reference length %d != RKNN output length %d", len(refOut), len(rawOut))
 		}
+		refStats := ComputeTensorStats(refOut)
+		if refStats.NaNCount != 0 || refStats.InfCount != 0 {
+			t.Fatalf("non-finite values in ONNX reference: %s", refStats.String())
+		}
 		diff, err := ComputeDiffStats(rawOut, refOut)
 		if err != nil {
 			t.Fatalf("ComputeDiffStats: %v", err)
 		}
 		t.Logf("vs ONNX ref (%s): count=%d max_abs=%.6f mean_abs=%.6f rmse=%.6f",
 			refPath, diff.Count, diff.MaxAbs, diff.MeanAbs, diff.RMSE)
-		outChannels, outHeight, outWidth := 3, 1024, 1024
-		if outAttr := bufs.outputsAttr[0]; outAttr.NDims == 4 {
-			if outAttr.Fmt == RKNN_TENSOR_NHWC {
-				outHeight, outWidth, outChannels = int(outAttr.Dims[1]), int(outAttr.Dims[2]), int(outAttr.Dims[3])
-			} else {
-				outChannels, outHeight, outWidth = int(outAttr.Dims[1]), int(outAttr.Dims[2]), int(outAttr.Dims[3])
-			}
-		}
 		LogChannelAndRowDiff(t, rawOut, refOut, outChannels, outHeight, outWidth)
+
+		maxMeanAbs := vaeEnvFloat(t, "RKNN_VAE_MAX_MEAN_ABS", 0.12)
+		maxRMSE := vaeEnvFloat(t, "RKNN_VAE_MAX_RMSE", 0.14)
+		maxAbs := vaeEnvFloat(t, "RKNN_VAE_MAX_ABS", 1.0)
+		if diff.MeanAbs > maxMeanAbs {
+			t.Errorf("RKNN mean absolute error %.6f exceeds RKNN_VAE_MAX_MEAN_ABS %.6f", diff.MeanAbs, maxMeanAbs)
+		}
+		if diff.RMSE > maxRMSE {
+			t.Errorf("RKNN RMSE %.6f exceeds RKNN_VAE_MAX_RMSE %.6f", diff.RMSE, maxRMSE)
+		}
+		if diff.MaxAbs > maxAbs {
+			t.Errorf("RKNN max absolute error %.6f exceeds RKNN_VAE_MAX_ABS %.6f", diff.MaxAbs, maxAbs)
+		}
 	}
 
 	outDir := os.Getenv("RKNN_VAE_OUT_DIR")
@@ -332,4 +382,3 @@ func LogChannelAndRowDiff(t *testing.T, got, want []float32, channels, height, w
 			r.Row, r.Bias, r.MeanAbs, r.MaxAbs, r.RMSE)
 	}
 }
-

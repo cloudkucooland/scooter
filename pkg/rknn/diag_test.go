@@ -21,12 +21,13 @@ func TestSDXLDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer p.Close()
 
 	if err := p.DumpSubmodelIO(); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := p.GenerateWithDiagnostics(context.Background(), "a fairy with glowing wings in a forest", 42, "/tmp/sdxl_diag"); err != nil {
+	if _, err := p.GenerateWithDiagnostics(context.Background(), "a fairy with glowing wings in a forest", 42, "/export/data/3588-debugging/sdxl_diag"); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -1,6 +1,7 @@
 package rknn
 
 import (
+	"image"
 	"image/png"
 	"math"
 	"os"
@@ -135,6 +136,12 @@ func TestInspectRKNNModels(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s QueryIO failed: %v", sub, err)
 		}
+		if len(inputs) == 0 {
+			t.Errorf("%s has no input tensors", sub)
+		}
+		if len(outputs) == 0 {
+			t.Errorf("%s has no output tensors", sub)
+		}
 
 		t.Logf("=== %s ===", sub)
 		for _, in := range inputs {
@@ -171,6 +178,13 @@ func TestGenerateImage(t *testing.T) {
 	img, err := pipe.Generate("a cinematic photo of a red scooter parked on a cobblestone street at sunset", 42)
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
+	}
+	if got, want := img.Bounds(), (image.Rectangle{}); got == want {
+		t.Fatal("Generate returned an empty image")
+	}
+	if img.Bounds().Dx() != pipe.Width || img.Bounds().Dy() != pipe.Height {
+		t.Fatalf("generated image size = %dx%d, want %dx%d",
+			img.Bounds().Dx(), img.Bounds().Dy(), pipe.Width, pipe.Height)
 	}
 
 	outPath := filepath.Join(os.TempDir(), "rknn_test_out.png")

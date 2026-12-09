@@ -4,8 +4,8 @@ import numpy as np
 import onnxruntime as ort
 
 DEFAULT_ONNX = "/home/scot/3588-stuff/src/onnx-vae-fix/vae_decoder/model.onnx"
-DEFAULT_IN = "/tmp/vae_input_nchw.bin"
-DEFAULT_OUT = "/tmp/vae_onnx_ref_nchw.bin"
+DEFAULT_IN = "/export/data/3588-debugging/vae_input_nchw.bin"
+DEFAULT_OUT = "/export/data/3588-debugging/vae_onnx_ref_nchw.bin"
 
 
 def main() -> int:
