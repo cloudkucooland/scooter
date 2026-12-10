@@ -154,6 +154,15 @@ func TestValidateDualTokenIDs(t *testing.T) {
 		t.Fatalf("valid IDs rejected: %v", err)
 	}
 
+	ids1[2], ids2[2] = 256, 0
+	ids1[3], ids2[3] = clipEOSID, clipEOSID
+	for i := 4; i < clipMaxLength; i++ {
+		ids1[i], ids2[i] = clipEOSID, 0
+	}
+	if err := validateDualTokenIDs(ids1, ids2); err != nil {
+		t.Fatalf("valid encoder-specific exclamation token rejected: %v", err)
+	}
+
 	bad := append([]int32(nil), ids2...)
 	bad[5] = clipEOSID
 	if err := validateDualTokenIDs(ids1, bad); err == nil {
@@ -180,7 +189,7 @@ func validateDualTokenIDs(ids1, ids2 []int32) error {
 		return fmt.Errorf("no aligned EOS token found")
 	}
 	for i := 1; i < eos; i++ {
-		if ids1[i] != ids2[i] {
+		if ids1[i] != ids2[i] && !(ids1[i] == 256 && ids2[i] == 0) {
 			return fmt.Errorf("token IDs differ before EOS at position %d: %d != %d", i, ids1[i], ids2[i])
 		}
 	}

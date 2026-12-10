@@ -257,41 +257,145 @@ The current JSON metrics are in `/export/data/3588-debugging/vae-root-cause-test
 - Verify `RKNN_VAE_SCALE_FACTOR=0.25` on `seed 101` (portrait) and `seed 202` (landscape) to confirm skin tones and foliage stay natural without washing out.
 - Decide whether to keep `0.13025` as default and use `RKNN_VAE_SCALE_FACTOR=0.25` selectively or expose a CLI/config option for high-amplitude prompts.
 
-## 2026-12-08 — RKNN_VAE_SCALE_FACTOR=0.25 Verification & Final VAE Findings (chorus)
+## 2026-12-08 — `RKNN_VAE_SCALE_FACTOR=0.25` Verification & Final VAE Findings (chorus)
 
 ### What Was Done
-- Verified RKNN_VAE_SCALE_FACTOR=0.25 with danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588/vae_decoder/model.rknn across all three reference prompts:
--  seed 101 (portrait): Preserves natural skin tones, fine facial/beard detail, and background foliage without washing out or showing top-edge artifacts. 
--  seed 202 (landscape): Maintains tonal range across the misty dawn sky, forested mountain ridges, and meadow grass without clipping or top-edge corruption. 
--  seed 303 (still life): Tames the neon color clipping seen at default (0.13025) and 0.18215 without going washed-out/pastel like 0.35. 
+- Verified `RKNN_VAE_SCALE_FACTOR=0.25` with `danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588/vae_decoder/model.rknn` across all three reference prompts:
+  - Seed 101 (portrait): preserved natural skin tones, fine facial/beard detail, and background foliage without washing out or top-edge artifacts.
+  - Seed 202 (landscape): maintained tonal range across the misty dawn sky, forested mountain ridges, and meadow grass without clipping or top-edge corruption.
+  - Seed 303 (still life): tamed the neon color clipping seen at the default (`0.13025`) and `0.18215` without washing out/pastel tones like `0.35`.
 
-### Conclusions & Next Steps
--  Decoder choice: danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588/vae_decoder/model.rknn eliminates the y=0..3 top-left artifact present in scooter-lcm-ssd-1b-3588 and _stage-sdxl-vae-fp16-fix (which pre-unscale clamping at 6.0–10.0 did not fix). 
--  Scale factor: 0.25 provides a solid balance across portraits, landscapes, and high-amplitude still lifes; optionally expose a --vae-scale CLI flag or default override when ready. 
+### Conclusions
+- `danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588/vae_decoder/model.rknn` eliminates the `y=0..3` top-left artifact present in `scooter-lcm-ssd-1b-3588` and `_stage-sdxl-vae-fp16-fix`; pre-unscale clamping at `6.0–10.0` did not fix it.
+- Scale factor `0.25` provides a good balance across portraits, landscapes, and high-amplitude still lifes.
 
-### Code Changes (~/projects/scooter/pkg/rknn/pipeline.go)
-Penultimate CLIP Hidden State Selection: Added parseHiddenStateLayerIndex and selectPenultimateHiddenState and updated selectCLIP1HiddenOutput and selectCLIP2Outputs so multi-output CLIP exports select hidden_states[-2] (hidden_states.11 for CLIP-L and hidden_states.31 for OpenCLIP-bigG) ahead of last_hidden_state.
-Env-Gated hidden1 Conditioning Guards: Updated concatSDXLTextEmbeddings to support RKNN_CLIP1_MAX_ABS (symmetric value clamping) and RKNN_CLIP1_SCALE (magnitude scaling) before concatenating 77x768 (hidden1) and 77x1280 (hidden2) into 77x2048 promptEmbeds.
-Tensor Diagnostic Logging: Added RKNN_DEBUG_TENSORS=1 logging in encodeDualText (and UNet/VAE tensor inspection scripts) to inspect shapes, min/max/mean/std statistics, and outlier channels across runs.
-Diagnostic Findings
-CLIP Penultimate Distributions & Outliers: With selectPenultimateHiddenState active, both danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588 and scooter-lcm-ssd-1b-3588 produce matching distributions (hidden1 std ~4.78 with four tok=0 spikes around ±72 to ±832; hidden2 std ~0.63–1.02; pooledEmbeds std ~0.94–0.96). The ±800 tok=0 spikes in hidden1 are intrinsic to the SSD-1B CLIP-L penultimate layer rather than a single export defect.
-Effect of hidden1 Clamping/Scaling & Guidance:
-Clamping (RKNN_CLIP1_MAX_ABS=50) and scaling (RKNN_CLIP1_SCALE=0.25 / 0.5) shifted pose/layout and—paired with --guidance 1.0 and non-pink prompts—eliminated the solid pink wall wash.   
-scooter_20261209_123122.png
-+ 2
-At RKNN_CLIP1_SCALE=1.0, strong pink ballet priors still overrode "yellow camisole"; at 0.25–0.5, "yellow" shifted onto the hair bun while the top/skirt became white and dark red.   
-scooter_20261209_130945.png
-+ 2
-Model Directory Equivalence (scooter-lcm-ssd-1b-3588 vs. scooter-segmind-ssd-1b-3588): Cross-model runs on the pocket watch prompt (seed 101, 5 steps, guidance 1.5) produced pixel-for-pixel identical outputs between scooter-lcm-ssd-1b-3588 and scooter-segmind-ssd-1b-3588 (both with their native vae_decoder and with danielferr85's vae_decoder), confirming both directories wrap the same LCM-distilled (time_cond_proj_dim: 256) UNet.   
-scooter_20261209_155618.png
-+ 3
-VAE vs. UNet Artifact Separation: Swapping danielferr85's vae_decoder onto scooter-lcm-ssd-1b-3588 removed the fine checkerboard/grid texture over surfaces, but the underlying concentric brass rings and missing secondary prompt elements (exposed gears, old oak table) remained across 1, 5, and 8 steps (guidance 1.0 and 1.5).   
-scooter_20261209_155618.png
-+ 4
-Verified Pipeline & Scheduler Components:
-Tokenizer.EncodeDual properly pads ids1 with 49407 (<|endoftext|>) and ids2 with 0 (<pad>).
-configurePipelineFromUNetIO, configurePipelineFromVAEIO, formatLatentForInputInto, formatLatentFromOutputInto, initLatents, and copyTensorFloat32ToMem handle NHWC/NCHW dimensions and FLOAT16/FLOAT32 conversions consistently.
-Both SSD-1B model configs use "prediction_type": "epsilon", scaled_linear betas (0.00085–0.012), "timestep_spacing": "leading", "steps_offset": 1, and "time_cond_proj_dim": 256, matching Scheduler.stepLCMInto.
-Open Items & Recommended Next Steps
-Clean Up Debug Instrumentation: Strip or gate any temporary debug prints in pkg/rknn/pipeline.go while keeping selectPenultimateHiddenState and the env-gated RKNN_CLIP1_MAX_ABS / RKNN_CLIP1_SCALE hooks.
-Isolate UNet Export / Quantization Behavior: Since SD 1.5 models (business_rknn, danielferr85-lcm-sd-1.5) render fine details cleanly while all tested SSD-1B RKNN exports exhibit concentric structural priors and smoothed textures, test a non-circular outdoor/landscape prompt or inspect the ONNX-to-RKNN UNet conversion precision/calibration settings on chorus.
+### Code Changes (`pkg/rknn/pipeline.go`)
+- **Penultimate CLIP hidden-state selection:** Added `parseHiddenStateLayerIndex` and `selectPenultimateHiddenState`; multi-output CLIP exports select `hidden_states[-2]` (`hidden_states.11` for CLIP-L and `hidden_states.31` for OpenCLIP-bigG) ahead of `last_hidden_state`.
+- **CLIP1 conditioning guards:** Added `RKNN_CLIP1_MAX_ABS` (symmetric clamping) and `RKNN_CLIP1_SCALE` (magnitude scaling) to `concatSDXLTextEmbeddings`, applied to the 77x768 CLIP1 hidden state before concatenating it with the 77x1280 CLIP2 hidden state into 77x2048 conditioning.
+- **Tensor diagnostics:** Added `RKNN_DEBUG_TENSORS=1` logging for encoder output shapes, embedding statistics, and CLIP1 outlier channels.
+
+### Diagnostic Findings
+- With penultimate selection enabled, the Danielferr85 and scooter SSD-1B packages produce matching distributions: CLIP1 standard deviation is about `4.78`, with four token-0 spikes around ±72 to ±832; CLIP2 standard deviation is about `0.63–1.02`; pooled embeddings have standard deviation around `0.94–0.96`. The extreme CLIP1 token-0 values are present in both packages, not isolated to one export.
+- CLIP1 clamping (`RKNN_CLIP1_MAX_ABS=50`) and scaling (`RKNN_CLIP1_SCALE=0.25` or `0.5`), paired with guidance `1.0` and non-pink prompts, changed pose/layout and eliminated the solid pink wall wash in the tested renders (`scooter_20261209_123122.png` and `scooter_20261209_130945.png`).
+- At `RKNN_CLIP1_SCALE=1.0`, pink ballet priors overrode “yellow camisole”; at `0.25–0.5`, yellow shifted onto the hair bun while the top/skirt became white and dark red.
+- Cross-model tests on the pocket-watch prompt (seed 101, 5 steps, guidance 1.5) were pixel-identical between `scooter-lcm-ssd-1b-3588` and `scooter-segmind-ssd-1b-3588`, with both native and Danielferr85 VAEs. Their UNet artifacts are identical.
+- Swapping the Danielferr85 VAE onto `scooter-lcm-ssd-1b-3588` removed the fine checkerboard/grid texture but retained concentric brass rings and missing prompt elements (exposed gears and old oak table) at 1, 5, and 8 steps with guidance 1.0 and 1.5.
+
+### Verified Pipeline & Scheduler Components
+- `Tokenizer.EncodeDual` pads encoder 1 IDs with `49407` (`<|endoftext|>`) and encoder 2 IDs with `0` (`<pad>`).
+- `configurePipelineFromUNetIO`, `configurePipelineFromVAEIO`, latent formatting, `initLatents`, and `copyTensorFloat32ToMem` consistently handle the tested NHWC/NCHW and FLOAT16/FLOAT32 cases.
+- Both SSD-1B model configs use epsilon prediction, scaled-linear betas (`0.00085–0.012`), leading timestep spacing, `steps_offset=1`, and `time_cond_proj_dim=256`, consistent with `Scheduler.stepLCMInto`.
+
+### Open Items & Recommended Next Steps
+- Investigate shared SSD-1B UNet export/conversion precision or calibration behavior: the tested SSD-1B RKNN packages have concentric structural priors and smoothed textures, unlike the tested SD 1.5 models.
+- Establish matched source PyTorch/ONNX versus RKNN tests for text conditioning and UNet predictions before attributing the remaining semantic drift to conversion.
+
+## 2026-12-09 — SDXL Tokenizer, CLIP & Conditioning Diagnostics (chorus)
+
+### What Was Added
+- Added `TestSDXLTextConditioningDiagnostics` in `pkg/rknn/sdxl_text_diagnostics_test.go`, following the existing opt-in RKNN hardware test pattern. It validates dual token sequence lengths, BOS/EOS placement, shared token IDs, and encoder-specific padding; checks embedding sizes and finite values; and records tokenizer IDs, selected CLIP hidden states, pooled embeddings, and conditioning tensors.
+- Extended `RKNN_DEBUG_TENSORS=1` logging to show prompt text and both token-ID arrays, report when an LCM pipeline skips the negative prompt, and report conditioning statistics split by CLIP1 and CLIP2.
+- Added unit coverage for CLIP1 scale-then-clamp behavior and splitting combined 77x2048 conditioning into the original CLIP1/CLIP2 channels.
+
+### Run & Artifacts
+Ran the 1-step pocket-watch generation with seed 101, guidance 1.0, the scooter SSD-1B model, Danielferr85 VAE, and `RKNN_CLIP1_MAX_ABS=50` / `RKNN_CLIP1_SCALE=0.5`. The hardware diagnostic and targeted unit tests passed. Artifacts are stored under `/export/data/3588-debugging/sdxl-text-diagnostics/`:
+
+- `positive/` and `negative/`: token IDs, JSON statistics, raw CLIP1/CLIP2 penultimate hidden states, pooled embeddings, combined conditioning embeddings, and conditioning split by CLIP encoder.
+- `imagine-seed101.log` and `imagine-seed101.png`: end-to-end debug output and rendered image.
+
+### Findings
+- Token IDs match across the two encoders before EOS; encoder 1 pads with `49407` and encoder 2 with `0`. The generated prompt decodes to the expected text.
+- CLIP1 penultimate hidden states contain four large token-0 outliers (`-786.5`, `-72.5`, `135.5`, and `832.5`), with standard deviation about `4.79`. They remain in the raw encoder output; after the current `0.5` scale and `±50` clamp, CLIP1 conditioning has range `[-50, 50]` and standard deviation about `0.49`.
+- CLIP2 hidden states have standard deviation about `1.02`; pooled embeddings have standard deviation about `0.96`. The negative prompt’s pooled embedding is also captured by the diagnostic.
+- `scooter-lcm-ssd-1b-3588` has `UseCFG=false`; therefore the supplied negative prompt is not encoded or used during this LCM generation. The diagnostic captures it separately for inspection only.
+- The one-step run completed successfully. Its output shows a sharply rendered but surreal, ring-like watch face, consistent with the previously observed semantic/geometry issue rather than a VAE decode failure.
+
+### Next Diagnostic Step
+The source tokenizer and text-encoder comparison was completed in the follow-up below. Next, feed identical latent, timestep, pooled embeddings, and conditioning embeddings to the source and RKNN UNets to locate the first stage where prediction drift appears.
+
+## 2026-12-09 — Source-vs-RKNN Text Embedding Comparison & Tokenizer Fix (chorus)
+
+### Source Comparison
+- Added `pkg/rknn/run_sdxl_text_pytorch_reference.py` to validate token IDs against both source CLIP tokenizers and run the checkpoint’s PyTorch text encoders. Added `pkg/rknn/compare_sdxl_text_embeddings.py` to compare saved RKNN outputs with source PyTorch and ONNX outputs, including raw CLIP1/CLIP2 hidden states, pooled embeddings, and assembled conditioning.
+- Source used: `/home/scot/3588-stuff/src/segmind-SSD-1B`; ONNX reference: `/home/scot/3588-stuff/src/onnx-lcm-ssd-1b`. PyTorch CLIP outputs matched ONNX closely (maximum absolute difference below `0.001` for all compared tensors), validating the ONNX reference.
+- The source CLIP tokenizers produced exactly the same 77 token IDs as RKNN after correcting the Go tokenizer, for both the positive pocket-watch prompt and negative prompt. Encoder 1 pads with `49407`; encoder 2 pads with `0`.
+- All comparison reports and intermediate tensors are under `/export/data/3588-debugging/sdxl-text-diagnostics/source-vs-rknn/`. The pre-fix tensors and report are preserved under `/export/data/3588-debugging/sdxl-text-diagnostics/pre-tokenizer-fix/`.
+
+### Tokenizer Defect Found and Corrected
+- The source `CLIPTokenizer` pattern separates words on whitespace without emitting whitespace tokens. The Go tokenizer had copied a GPT-2-style optional-leading-space pattern; its output inserted token ID `220` between words. For example, `"a photo of a cat"` was encoded as `[49406, 320, 220, 1125, ...]` instead of source IDs `[49406, 320, 1125, 539, 320, 2368, 49407]`. This shifted every later token and meant the earlier source-vs-RKNN embedding comparison fed incorrect token positions to both encoders.
+- Updated `clipTokenPat` and corrected the tokenizer fixtures to match the SSD-1B source tokenizers. Encoder 2’s tokenizer also uses `!` as its pad token (ID `0`), so literal exclamation marks map to `0` for that encoder, matching the source tokenizer.
+- The hardware tokenizer fixture test and text-conditioning diagnostics pass with the corrected IDs.
+
+### Corrected Embedding Results
+With identical source/RKNN token IDs and `RKNN_CLIP1_SCALE=0.5`, `RKNN_CLIP1_MAX_ABS=50`:
+
+| Positive prompt tensor | RKNN vs source PyTorch MAE | RMSE | Max absolute error |
+| --- | ---: | ---: | ---: |
+| CLIP1 hidden | 0.00983 | 0.01545 | 1.9755 (token 0, channel 19) |
+| CLIP2 hidden | 0.02381 | 0.03841 | 1.0105 (token 19, channel 1060) |
+| Pooled embeddings | 0.01737 | 0.02426 | 0.1882 (channel 1262) |
+| Combined conditioning | 0.01671 | 0.03061 | 1.0105 (token 19, channel 1828) |
+
+Negative-prompt CLIP2 maximum error is `1.0561` (token 74, channel 1060); pooled maximum error is `0.1530`. This is substantially smaller than the apparent positive CLIP2 maximum error (`24.77`) from the earlier comparison using misaligned tokens. Remaining CLIP1 maximum error is at the large token-0 activation and is consistent with the precision difference; the CLIP2 residual is concentrated around channel 1060 and remains a separate RKNN encoder discrepancy to investigate.
+
+### End-to-End Confirmation
+- Re-ran the pocket-watch prompt with corrected tokenization, seed 101, 8 LCM steps, guidance 1.0, `scooter-lcm-ssd-1b-3588`, and the Danielferr85 VAE.
+- The generated image now has a recognizable brass watch face, case, and wooden table instead of the previous concentric-ring abstraction. Some surreal details remain (including a partial second watch and malformed dial markings), so UNet behavior is not fully cleared.
+- Updated run log and image: `/export/data/3588-debugging/sdxl-text-diagnostics/imagine-seed101.log` and `imagine-seed101.png`.
+
+### Reproduction
+Capture corrected RKNN tensors:
+
+```bash
+SDXL_MODEL_DIR=/home/scot/3588-stuff/rknn-models/scooter-lcm-ssd-1b-3588 \
+RKNN_TEXT_DIAG_OUT_DIR=/export/data/3588-debugging/sdxl-text-diagnostics \
+RKNN_DEBUG_TENSORS=1 RKNN_CLIP1_MAX_ABS=50 RKNN_CLIP1_SCALE=0.5 \
+go test ./pkg/rknn -run '^TestSDXLTextConditioningDiagnostics$' -v
+```
+
+Run source tokenization and PyTorch references, then compare against ONNX and RKNN:
+
+```bash
+/home/scot/3588-stuff/venvs/onnx-export/bin/python3 \
+  pkg/rknn/run_sdxl_text_pytorch_reference.py \
+  --source-dir /home/scot/3588-stuff/src/segmind-SSD-1B \
+  --diagnostics-dir /export/data/3588-debugging/sdxl-text-diagnostics
+
+PYTHONPATH=/home/scot/3588-stuff/venvs/rknn-250/lib/python3.11/site-packages \
+/home/scot/3588-stuff/venvs/rknn-250/bin/python3 \
+  pkg/rknn/compare_sdxl_text_embeddings.py \
+  --onnx-dir /home/scot/3588-stuff/src/onnx-lcm-ssd-1b \
+  --rknn-dir /export/data/3588-debugging/sdxl-text-diagnostics \
+  --pytorch-source-dir /home/scot/3588-stuff/src/segmind-SSD-1B \
+  --output-dir /export/data/3588-debugging/sdxl-text-diagnostics/source-vs-rknn
+```
+
+## 2026-12-09 — LCM Scheduler Source Parity (chorus)
+
+### What Was Compared
+- Compared Scooter's scheduler against the installed Diffusers `0.43.0` `LCMScheduler` using the SSD-1B configuration: 1,000 training steps, scaled-linear betas (`0.00085–0.012`), 50 original inference steps, epsilon prediction, and timestep scaling `10`.
+- The inference timesteps match exactly for 1, 4, 5, and 8 steps: `[999]`, `[999, 759, 499, 259]`, `[999, 799, 599, 399, 199]`, and `[999, 879, 759, 639, 499, 379, 259, 139]`.
+- Compared a four-step synthetic trajectory with identical initial latent, model output, and explicit per-step noise. Scooter's scheduler output matched the Diffusers reference with maximum absolute error `2.38e-6`. The largest cumulative-alpha difference, attributable to Go's float64 calculation versus Diffusers' float32 tensors, was below `4.7e-7`.
+- Added `TestLCMSchedulerDiffusersReference` and an internal explicit-noise path to make the multistep comparison deterministic. Targeted scheduler tests pass.
+
+### Finding and Next Step
+No timestep-selection or LCM update-equation discrepancy was found. A same-seed full-pipeline comparison is not noise-aligned: Scooter uses Go's `math/rand` for scheduler noise, reset separately from the initial-latent RNG, while the Diffusers pipeline shares a PyTorch generator across initial and scheduler noise. The real scheduler-layer comparison below avoids that mismatch by replaying the captured per-step inputs and noise.
+
+### Real RKNN Trace Replay
+- Added opt-in `RKNN_SCHEDULER_TRACE_DIR` capture for each LCM step: input latent, raw UNet model output, exact float32 noise used, next latent, and step/timestep metadata. Added `pkg/rknn/compare_lcm_scheduler_trace.py` to replay the trace through Diffusers `LCMScheduler` with those exact inputs and noise.
+- Ran the eight-step pocket-watch generation with seed 101, guidance 1.0, CLIP1 scale `0.5`, and clamp `50`. The source replay used the saved RKNN latents and UNet predictions at each step, so differences isolate the scheduler update.
+- All eight steps passed the `1e-4` max-absolute threshold. The largest Scooter-vs-Diffusers output error was `2.62e-6` at timestep `139`; earlier-step errors were smaller. This confirms scheduler math and stochastic-noise application are not causing the observed image drift.
+- Trace tensors, per-step Diffusers outputs, comparison report, run log, and image are in `/export/data/3588-debugging/scheduler-source-parity/`. The report is `source_scheduler_comparison.json`; the image is `imagine-seed101.png`.
+
+Replay the saved trace with:
+
+```bash
+PYTHONPATH=/home/scot/3588-stuff/venvs/onnx-export/lib/python3.11/site-packages \
+/home/scot/3588-stuff/venvs/onnx-export/bin/python3 \
+  pkg/rknn/compare_lcm_scheduler_trace.py \
+  --trace-dir /export/data/3588-debugging/scheduler-source-parity \
+  --scheduler-config /home/scot/3588-stuff/src/segmind-SSD-1B/scheduler/scheduler_config.json \
+  --max-abs-threshold 0.0001
+```
+
+The three SDXL packages' UNet artifacts are bit-for-bit identical, so cross-package UNet comparison is not informative. That does not establish parity with the source UNet; if pursuing the root cause further, compare source and RKNN UNet predictions using the same captured per-step inputs and corrected text conditioning.

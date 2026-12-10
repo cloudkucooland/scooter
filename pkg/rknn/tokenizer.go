@@ -18,8 +18,9 @@ const (
 	clipEOSID     int32 = 49407 // <|endoftext|>
 )
 
-// clipTokenPat matches OpenAI CLIP's whitespace-aware pre-tokenization pattern.
-var clipTokenPat = regexp2.MustCompile(`(?i)<\|startoftext\|>|<\|endoftext\|>|'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`)
+// clipTokenPat matches CLIP's pre-tokenization pattern; whitespace separates
+// pieces and is not emitted as a token.
+var clipTokenPat = regexp2.MustCompile(`(?i)<\|startoftext\|>|<\|endoftext\|>|'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+`)
 
 type Tokenizer struct {
 	vocab       map[string]int32
@@ -98,8 +99,8 @@ func (t *Tokenizer) EncodeDual(text string) (ids1, ids2 []int32) {
 }
 
 func (t *Tokenizer) encodeWithPad(text string, padID int32) []int32 {
-	// CLIP lowercases and collapses whitespace before pre-tokenization. The
-	// pre-tokenization pattern attaches interior spaces to the following token.
+	// CLIP lowercases and collapses whitespace before pre-tokenization; spaces
+	// separate tokens but are not emitted as tokens.
 	cleaned := strings.ToLower(strings.Join(strings.Fields(text), " "))
 
 	tokens := make([]int32, clipMaxLength)
@@ -124,6 +125,12 @@ func (t *Tokenizer) encodeWithPad(text string, padID int32) []int32 {
 		for _, tok := range bpeTokens {
 			if pos >= clipMaxLength-1 {
 				break
+			}
+			if padID == 0 && m == "!" {
+				// Encoder 2's CLIP tokenizer config aliases ! to its pad token.
+				tokens[pos] = padID
+				pos++
+				continue
 			}
 			if id, ok := t.vocab[tok]; ok {
 				tokens[pos] = id

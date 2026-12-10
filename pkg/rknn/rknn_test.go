@@ -70,6 +70,59 @@ func TestLCMSchedulerDefaultStepSchedule(t *testing.T) {
 	}
 }
 
+func TestLCMSchedulerDiffusersReference(t *testing.T) {
+	schedules := map[int][]int{
+		1: {999},
+		4: {999, 759, 499, 259},
+		5: {999, 799, 599, 399, 199},
+		8: {999, 879, 759, 639, 499, 379, 259, 139},
+	}
+	for steps, want := range schedules {
+		s := NewScheduler(steps, "lcm")
+		if len(s.Timesteps) != len(want) {
+			t.Fatalf("%d-step schedule has %d timesteps, want %d", steps, len(s.Timesteps), len(want))
+		}
+		for i := range want {
+			if s.Timesteps[i] != want[i] {
+				t.Errorf("%d-step schedule[%d] = %d, want %d", steps, i, s.Timesteps[i], want[i])
+			}
+		}
+	}
+
+	s := NewScheduler(4, "lcm")
+	sample := []float32{0.2, -0.5, 1.0}
+	modelOutput := []float32{0.1, -0.2, 0.3}
+	noises := [][]float32{
+		{-0.1114671156, 0.1203629449, -0.3696345091},
+		{-0.2404179722, -1.196924329, 0.2092693597},
+		{-0.9723550081, -0.7550454736, 0.323902756},
+		nil,
+	}
+	want := [][]float32{
+		{0.2269903123, -0.8885657787, 1.985580087},
+		{0.09462013841, -2.6173594, 4.083250999},
+		{-0.552993834, -4.211190701, 6.086736202},
+		{-0.7531554699, -5.043770313, 7.282263756},
+	}
+
+	maxDiff := 0.0
+	for i, timestep := range s.Timesteps {
+		next := s.stepLCMIntoWithNoise(make([]float32, len(sample)), modelOutput, timestep, sample, noises[i])
+		s.stepIndex++
+		for j := range next {
+			diff := math.Abs(float64(next[j] - want[i][j]))
+			if diff > maxDiff {
+				maxDiff = diff
+			}
+			if diff > 2e-5 {
+				t.Errorf("step %d output[%d] = %.9g, want %.9g (abs diff %.3g)", i, j, next[j], want[i][j], diff)
+			}
+		}
+		sample = next
+	}
+	t.Logf("Diffusers reference maximum absolute error: %.3g", maxDiff)
+}
+
 func TestCLIPTokenizer(t *testing.T) {
 	modelDir := os.Getenv("RKNN_MODEL_DIR")
 	if modelDir == "" {
@@ -84,20 +137,35 @@ func TestCLIPTokenizer(t *testing.T) {
 	}
 
 	fixtures := []struct {
-		text string
-		want []int32
+		text  string
+		want1 []int32
+		want2 []int32
 	}{
-		{"a photo of a cat", []int32{49406, 320, 220, 1125, 220, 539, 220, 320, 220, 2368, 49407}},
-		{"I'm testing, isn't it?", []int32{49406, 328, 880, 220, 4967, 267, 220, 2923, 713, 220, 585, 286}},
-		{"Café — 東京!", []int32{49406, 15304, 220, 2005, 220, 48338, 21078, 361, 256, 49407}},
+		{
+			text:  "a photo of a cat",
+			want1: []int32{49406, 320, 1125, 539, 320, 2368, 49407},
+			want2: []int32{49406, 320, 1125, 539, 320, 2368, 49407},
+		},
+		{
+			text:  "I'm testing, isn't it?",
+			want1: []int32{49406, 328, 880, 4967, 267, 2923, 713, 585, 286, 49407},
+			want2: []int32{49406, 328, 880, 4967, 267, 2923, 713, 585, 286, 49407},
+		},
+		{
+			text:  "Café — 東京!",
+			want1: []int32{49406, 15304, 2005, 48338, 21078, 361, 256, 49407},
+			want2: []int32{49406, 15304, 2005, 48338, 21078, 361, 0, 49407},
+		},
 	}
 	for _, fixture := range fixtures {
 		t.Run(fixture.text, func(t *testing.T) {
 			ids1, ids2 := tok.EncodeDual(fixture.text)
-			for i, want := range fixture.want {
+			for i, want := range fixture.want1 {
 				if ids1[i] != want {
 					t.Errorf("ids1[%d] = %d, want %d", i, ids1[i], want)
 				}
+			}
+			for i, want := range fixture.want2 {
 				if ids2[i] != want {
 					t.Errorf("ids2[%d] = %d, want %d", i, ids2[i], want)
 				}

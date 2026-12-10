@@ -282,6 +282,10 @@ func (s *Scheduler) Step(modelOutput []float32, timestep int, sample []float32) 
 // StepInto applies one denoising update into dst (reusing its backing array when large enough)
 // and advances the internal step counter. dst may alias sample or modelOutput.
 func (s *Scheduler) StepInto(dst, modelOutput []float32, timestep int, sample []float32) []float32 {
+	return s.stepIntoWithNoise(dst, modelOutput, timestep, sample, nil)
+}
+
+func (s *Scheduler) stepIntoWithNoise(dst, modelOutput []float32, timestep int, sample, noise []float32) []float32 {
 	defer func() { s.stepIndex++ }()
 
 	if cap(dst) < len(sample) {
@@ -290,9 +294,20 @@ func (s *Scheduler) StepInto(dst, modelOutput []float32, timestep int, sample []
 		dst = dst[:len(sample)]
 	}
 	if s.Mode == "lcm" {
-		return s.stepLCMInto(dst, modelOutput, timestep, sample)
+		return s.stepLCMIntoWithNoise(dst, modelOutput, timestep, sample, noise)
 	}
 	return s.stepEulerInto(dst, modelOutput, sample)
+}
+
+func (s *Scheduler) nextLCMNoise(size int) []float32 {
+	if s.stepIndex < 0 || s.stepIndex >= len(s.Timesteps)-1 {
+		return nil
+	}
+	noise := make([]float32, size)
+	for i := range noise {
+		noise[i] = float32(s.rng.NormFloat64())
+	}
+	return noise
 }
 
 func (s *Scheduler) clampTimestep(timestep int) int {
@@ -308,7 +323,7 @@ func (s *Scheduler) clampTimestep(timestep int) int {
 	return timestep
 }
 
-func (s *Scheduler) stepLCMInto(nextSample, modelOutput []float32, timestep int, sample []float32) []float32 {
+func (s *Scheduler) stepLCMIntoWithNoise(nextSample, modelOutput []float32, timestep int, sample, noise []float32) []float32 {
 	timestep = s.clampTimestep(timestep)
 	alphaProdT := s.AlphasCumprod[timestep]
 	betaProdT := 1.0 - alphaProdT
@@ -358,8 +373,13 @@ func (s *Scheduler) stepLCMInto(nextSample, modelOutput []float32, timestep int,
 		if isFinalStep {
 			nextSample[i] = float32(denoised)
 		} else {
-			noise := s.rng.NormFloat64()
-			nextSample[i] = float32(sqrtAlphaPrev*denoised + sqrtBetaPrev*noise)
+			var noiseValue float64
+			if noise == nil {
+				noiseValue = s.rng.NormFloat64()
+			} else {
+				noiseValue = float64(noise[i])
+			}
+			nextSample[i] = float32(sqrtAlphaPrev*denoised + sqrtBetaPrev*noiseValue)
 		}
 	}
 

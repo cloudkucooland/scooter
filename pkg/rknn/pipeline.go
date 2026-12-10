@@ -1227,7 +1227,10 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 			noisePred = condOut
 		}
 
-		latents = p.Sched.StepInto(latents, noisePred, timestep, latents)
+		latents, err = p.stepSchedulerInto(latents, noisePred, timestep, latents)
+		if err != nil {
+			return nil, fmt.Errorf("scheduler step: %w", err)
+		}
 	}
 
 	releaseUNet()
@@ -1295,7 +1298,10 @@ func (p *Pipeline) runDiffusionSD15LCMWithBufs(ctx context.Context, bufs *ioBuff
 		if bufs.outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
 			nchwOut = modelOutput
 		}
-		latents = p.Sched.StepInto(latents, modelOutput, timestep, latents)
+		latents, err = p.stepSchedulerInto(latents, modelOutput, timestep, latents)
+		if err != nil {
+			return nil, fmt.Errorf("LCM scheduler step: %w", err)
+		}
 	}
 
 	return latents, nil
@@ -1696,7 +1702,10 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 			}
 			outData = condOut
 		}
-		latents = p.Sched.StepInto(latents, outData, timestep, latents)
+		latents, err = p.stepSchedulerInto(latents, outData, timestep, latents)
+		if err != nil {
+			return nil, fmt.Errorf("SDXL scheduler step: %w", err)
+		}
 	}
 
 	releaseUNet()
