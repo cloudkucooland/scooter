@@ -34,7 +34,7 @@ def main() -> None:
 
     rknn = RKNN(verbose=True)
     try:
-        ret = rknn.config(target_platform="rk3588", optimization_level=0)
+        ret = rknn.config(target_platform="rk3588", optimization_level=3)
         if ret != 0:
             raise RuntimeError(f"rknn.config failed: {ret}")
 
