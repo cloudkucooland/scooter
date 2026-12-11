@@ -33,10 +33,13 @@ type Pipeline struct {
 	Sched            *Scheduler
 	GuidanceScale    float32
 
-	IsSD15       bool
-	UseCFG       bool
-	VAEScale     float32
-	Width        int
+	IsSD15         bool
+	UseCFG         bool
+	VAEScale       float32
+	VAEShiftFactor float32
+	VAELatentsMean []float32
+	VAELatentsStd  []float32
+	Width          int
 	Height       int
 	UNetInCount  int
 	UNetInIsNHWC bool
@@ -114,6 +117,42 @@ func LoadPipelineWithOverrides(modelDir, vaeModel, unetModel string, vaeScale fl
 		return nil, fmt.Errorf("stat vae model %s: %w", vaePath, err)
 	} else if info.IsDir() {
 		return nil, fmt.Errorf("vae model path is a directory: %s", vaePath)
+	}
+
+	// Try loading scaling_factor, shift_factor, latents_mean, latents_std from vae_decoder/config.json or vae/config.json
+	baseVaeDir := filepath.Dir(vaePath)
+	for _, cfgPath := range []string{
+		filepath.Join(baseVaeDir, "config.json"),
+		filepath.Join(filepath.Dir(modelDir), "vae", "config.json"),
+	} {
+		if data, err := os.ReadFile(cfgPath); err == nil {
+			var cfg map[string]interface{}
+			if json.Unmarshal(data, &cfg) == nil {
+				if sf, ok := cfg["scaling_factor"].(float64); ok && sf > 0 {
+					p.VAEScale = float32(sf)
+				}
+				if sh, ok := cfg["shift_factor"].(float64); ok {
+					p.VAEShiftFactor = float32(sh)
+				}
+				if meanArr, ok := cfg["latents_mean"].([]interface{}); ok {
+					p.VAELatentsMean = make([]float32, len(meanArr))
+					for i, v := range meanArr {
+						if f, ok := v.(float64); ok {
+							p.VAELatentsMean[i] = float32(f)
+						}
+					}
+				}
+				if stdArr, ok := cfg["latents_std"].([]interface{}); ok {
+					p.VAELatentsStd = make([]float32, len(stdArr))
+					for i, v := range stdArr {
+						if f, ok := v.(float64); ok {
+							p.VAELatentsStd[i] = float32(f)
+						}
+					}
+				}
+				break
+			}
+		}
 	}
 
 	// Probe UNet input resolution, layout, and input/output counts.
@@ -1720,6 +1759,26 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 	if p.Width <= 0 || p.Height <= 0 {
 		return nil, fmt.Errorf("VAE decode failed: invalid image dimensions %dx%d", p.Width, p.Height)
 	}
+
+	plane := latentH * latentW
+	for c := 0; c < 4; c++ {
+		var chSlice []float32
+		if p.VAEInIsNHWC {
+			chSlice = make([]float32, plane)
+			for hw := 0; hw < plane; hw++ {
+				chSlice[hw] = latents[hw*4+c]
+			}
+		} else {
+			if (c+1)*plane <= len(latents) {
+				chSlice = latents[c*plane : (c+1)*plane]
+			}
+		}
+		if len(chSlice) > 0 {
+			st := ComputeTensorStats(chSlice)
+			fmt.Printf("[DIAG] decodeVAE input latent channel %d: %s\n", c, st.String())
+		}
+	}
+
 	vae, err := p.openSubmodel("vae_decoder")
 	if err != nil {
 		return nil, fmt.Errorf("VAE decode failed: %w", err)
@@ -1770,14 +1829,31 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 		plane := latentH * latentW
 		for hw := 0; hw < plane; hw++ {
 			dst := hw * 4
-			scaled[dst+0] = clampVal(latents[0*plane+hw]) * invScale
-			scaled[dst+1] = clampVal(latents[1*plane+hw]) * invScale
-			scaled[dst+2] = clampVal(latents[2*plane+hw]) * invScale
-			scaled[dst+3] = clampVal(latents[3*plane+hw]) * invScale
+			for c := 0; c < 4; c++ {
+				val := latents[c*plane+hw]
+				if len(p.VAELatentsMean) == 4 && len(p.VAELatentsStd) == 4 && p.VAELatentsStd[c] != 0 {
+					val = val*p.VAELatentsStd[c] + p.VAELatentsMean[c]
+				}
+				if p.VAEShiftFactor != 0 {
+					val = val - p.VAEShiftFactor
+				}
+				scaled[dst+c] = clampVal(val) * invScale
+			}
 		}
 	} else {
-		for i, v := range latents {
-			scaled[i] = clampVal(v) * invScale
+		plane := latentH * latentW
+		for c := 0; c < 4; c++ {
+			for hw := 0; hw < plane; hw++ {
+				i := c*plane + hw
+				val := latents[i]
+				if len(p.VAELatentsMean) == 4 && len(p.VAELatentsStd) == 4 && p.VAELatentsStd[c] != 0 {
+					val = val*p.VAELatentsStd[c] + p.VAELatentsMean[c]
+				}
+				if p.VAEShiftFactor != 0 {
+					val = val - p.VAEShiftFactor
+				}
+				scaled[i] = clampVal(val) * invScale
+			}
 		}
 	}
 
@@ -1793,6 +1869,18 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 	if len(bufs.outputsAttr) == 0 {
 		return nil, fmt.Errorf("VAE decode failed: decoder has no outputs")
 	}
+
+	for _, a := range bufs.inputsAttr {
+		fmt.Printf("[DIAG] vae_decoder input [%d] name=%q dims=%s fmt=%s type=%s nElems=%d size=%d sizeWithPad=%d wStride=%d hStride=%d\n",
+			a.Index, normalizedTensorName(a), formatDims(a), tensorFmtName(a.Fmt),
+			tensorTypeName(a.Type), a.NElems, a.Size, a.SizeWithPad, a.WStride, a.HStride)
+	}
+	for _, a := range bufs.outputsAttr {
+		fmt.Printf("[DIAG] vae_decoder output [%d] name=%q dims=%s fmt=%s type=%s nElems=%d size=%d sizeWithPad=%d wStride=%d hStride=%d\n",
+			a.Index, normalizedTensorName(a), formatDims(a), tensorFmtName(a.Fmt),
+			tensorTypeName(a.Type), a.NElems, a.Size, a.SizeWithPad, a.WStride, a.HStride)
+	}
+
 	if err := copyTensorFloat32ToMem(bufs.inMems[0], bufs.inputsAttr[0], scaled); err != nil {
 		return nil, fmt.Errorf("VAE decode failed: input latents: %w", err)
 	}
@@ -1814,6 +1902,46 @@ func (p *Pipeline) decodeVAE(latents []float32) (*image.RGBA, error) {
 	if err := bufs.runOnly(); err != nil {
 		return nil, fmt.Errorf("VAE decode failed: %w", err)
 	}
+
+	if rawOut, err := tensorMemToFloat32(bufs.outMems[0], bufs.outputsAttr[0]); err == nil {
+		outH, outW := p.Height, p.Width
+		outPlane := outH * outW
+		for c := 0; c < 3; c++ {
+			var chSlice []float32
+			var oobLess, oobGreater int
+			if p.VAEIsNHWC {
+				chSlice = make([]float32, outPlane)
+				for hw := 0; hw < outPlane; hw++ {
+					v := rawOut[hw*3+c]
+					chSlice[hw] = v
+					if v <= -1.0 {
+						oobLess++
+					}
+					if v >= 1.0 {
+						oobGreater++
+					}
+				}
+			} else {
+				if (c+1)*outPlane <= len(rawOut) {
+					chSlice = rawOut[c*outPlane : (c+1)*outPlane]
+					for _, v := range chSlice {
+						if v <= -1.0 {
+							oobLess++
+						}
+						if v >= 1.0 {
+							oobGreater++
+						}
+					}
+				}
+			}
+			if len(chSlice) > 0 {
+				st := ComputeTensorStats(chSlice)
+				fmt.Printf("[DIAG] vae_decoder raw output channel %d (RGB): %s | oob(<= -1.0)=%d oob(>= 1.0)=%d\n",
+					c, st.String(), oobLess, oobGreater)
+			}
+		}
+	}
+
 	img, err := tensorMemToRGBA(bufs.outMems[0], bufs.outputsAttr[0], p.Width, p.Height, p.VAEIsNHWC)
 	if err != nil {
 		return nil, fmt.Errorf("VAE decode failed: %w", err)
