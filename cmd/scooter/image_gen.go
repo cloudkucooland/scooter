@@ -260,6 +260,11 @@ func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel string
 		return "", 0, fmt.Errorf("load RKNN pipeline from %s (vae: %s, unet: %s, scale: %.5f): %w", modelDir, vaeModel, unetModel, vaeScale, err)
 	}
 	defer pipe.Close()
+	if os.Getenv("RKNN_DEBUG_CONFIG") == "1" || os.Getenv("RKNN_DEBUG_TENSORS") == "1" {
+		if err := pipe.DumpEffectiveConfig(); err != nil {
+			return "", 0, fmt.Errorf("dump effective RKNN config: %w", err)
+		}
+	}
 
 	steps = pipe.EffectiveSteps(steps)
 	guidanceScale = pipe.EffectiveGuidance(guidanceScale)
