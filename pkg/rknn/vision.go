@@ -245,11 +245,11 @@ func (vp *VisionPipeline) Describe(ctx context.Context, img image.Image) (*Visio
 	defer npu.Unlock()
 
 	if ret := rknnInputsSet(vp.ctx.handle, 1, &input); ret != 0 {
-		return nil, fmt.Errorf("rknn_inputs_set failed: %d", ret)
+		return nil, wrapRKNNError("rknn_inputs_set", ret)
 	}
 
 	if ret := rknnRun(vp.ctx.handle, nil); ret != 0 {
-		return nil, fmt.Errorf("rknn_run failed: %d", ret)
+		return nil, wrapRKNNError("rknn_run", ret)
 	}
 
 	out := &Output{
@@ -259,12 +259,12 @@ func (vp *VisionPipeline) Describe(ctx context.Context, img image.Image) (*Visio
 	}
 
 	if ret := rknnOutputsGet(vp.ctx.handle, 1, out, nil); ret != 0 {
-		return nil, fmt.Errorf("rknn_outputs_get failed: %d", ret)
+		return nil, wrapRKNNError("rknn_outputs_get", ret)
 	}
 	defer rknnOutputsRelease(vp.ctx.handle, 1, out)
 
 	if out.Buf == nil || out.Size == 0 {
-		return nil, fmt.Errorf("rknn_outputs_get returned empty buffer")
+		return nil, wrapBufferError("rknn_outputs_get returned empty buffer")
 	}
 
 	nFloats := int(out.Size / 4)

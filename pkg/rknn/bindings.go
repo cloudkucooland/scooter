@@ -171,12 +171,12 @@ var (
 
 func setInputShapes(ctx Context, attrs []TensorAttr) error {
 	if len(attrs) == 0 {
-		return fmt.Errorf("no input shapes provided")
+		return wrapBufferError("no input shapes provided")
 	}
 	rknnSetInputShapesMu.Lock()
 	defer rknnSetInputShapesMu.Unlock()
 	if rknnSetInputShapesSym == 0 {
-		return fmt.Errorf("RKNN runtime does not expose rknn_set_input_shapes")
+		return wrapBufferError("RKNN runtime does not expose rknn_set_input_shapes")
 	}
 	if rknnSetInputShapesFn == nil {
 		purego.RegisterFunc(&rknnSetInputShapesFn, rknnSetInputShapesSym)
@@ -185,7 +185,7 @@ func setInputShapes(ctx Context, attrs []TensorAttr) error {
 	ret := rknnSetInputShapesFn(ctx, uint32(len(attrs)), &attrs[0])
 	npu.Unlock()
 	if ret != 0 {
-		return fmt.Errorf("rknn_set_input_shapes failed: %d", ret)
+		return wrapRKNNError("rknn_set_input_shapes", ret)
 	}
 	return nil
 }
