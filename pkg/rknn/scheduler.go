@@ -19,6 +19,7 @@ const (
 )
 
 type SchedulerConfig struct {
+	ClassName              string  `json:"_class_name"`
 	NumTrainTimesteps      int     `json:"num_train_timesteps"`
 	BetaStart              float64 `json:"beta_start"`
 	BetaEnd                float64 `json:"beta_end"`
@@ -56,6 +57,7 @@ func LoadSchedulerConfig(path string) (SchedulerConfig, error) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)
 	}
+	cfg.ClassName = strings.TrimSpace(raw.ClassName)
 	if raw.NumTrainTimesteps > 0 {
 		cfg.NumTrainTimesteps = raw.NumTrainTimesteps
 	}
@@ -176,6 +178,13 @@ func computeAlphasCumprod(n int, betaStartVal, betaEndVal float64, schedule stri
 func (s *Scheduler) Reset(seed int64) {
 	s.stepIndex = 0
 	s.rng = rand.New(rand.NewSource(seed))
+}
+
+func (s *Scheduler) initNoiseInto(dst []float32) {
+	scale := float32(s.InitNoiseSigma())
+	for i := range dst {
+		dst[i] = float32(s.rng.NormFloat64()) * scale
+	}
 }
 
 func (s *Scheduler) initLCM() {

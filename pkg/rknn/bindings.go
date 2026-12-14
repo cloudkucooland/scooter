@@ -27,9 +27,12 @@ const (
 	RKNN_NPU_CORE_0_1   uint32 = 3
 	RKNN_NPU_CORE_0_1_2 uint32 = 7
 
-	RKNN_QUERY_IN_OUT_NUM  uint32 = 0
-	RKNN_QUERY_INPUT_ATTR  uint32 = 1
-	RKNN_QUERY_OUTPUT_ATTR uint32 = 2
+	RKNN_QUERY_IN_OUT_NUM    uint32 = 0
+	RKNN_QUERY_INPUT_ATTR    uint32 = 1
+	RKNN_QUERY_OUTPUT_ATTR   uint32 = 2
+	RKNN_QUERY_SDK_VERSION   uint32 = 3
+	RKNN_QUERY_MEM_SIZE      uint32 = 4
+	RKNN_QUERY_CUSTOM_STRING uint32 = 5
 
 	RKNN_TENSOR_FLOAT32 uint32 = 0
 	RKNN_TENSOR_FLOAT16 uint32 = 1
@@ -108,6 +111,10 @@ var (
 	libErr  error
 	lib     uintptr
 
+	RKNN_MEM_SYNC_CPU_TO_NPU    uint32 = 0
+	RKNN_MEM_SYNC_NPU_TO_CPU    uint32 = 1
+	RKNN_MEM_SYNC_BIDIRECTIONAL uint32 = 2
+
 	rknnInit           func(ctx *Context, model unsafe.Pointer, size uint32, flag uint32, extend unsafe.Pointer) int32
 	rknnDestroy        func(ctx Context) int32
 	rknnSetCoreMask    func(ctx Context, coreMask uint32) int32
@@ -147,13 +154,16 @@ func LoadLibrary() error {
 		purego.RegisterLibFunc(&rknnCreateMem, lib, "rknn_create_mem")
 		purego.RegisterLibFunc(&rknnDestroyMem, lib, "rknn_destroy_mem")
 		purego.RegisterLibFunc(&rknnSetIOMem, lib, "rknn_set_io_mem")
-		// Optional symbol for dynamic-shape models (such as BGE-M3).
+		// Optional symbols
+		rknnMemSyncSym, _ = purego.Dlsym(lib, "rknn_mem_sync")
 		rknnSetInputShapesSym, _ = purego.Dlsym(lib, "rknn_set_input_shapes")
 	})
 	return libErr
 }
 
 var (
+	rknnMemSyncSym    uintptr
+	rknnMemSyncFn     func(ctx Context, mem *TensorMem, mode uint32) int32
 	rknnSetInputShapesSym uintptr
 	rknnSetInputShapesFn  func(ctx Context, nInputs uint32, attrs *TensorAttr) int32
 	rknnSetInputShapesMu  sync.Mutex

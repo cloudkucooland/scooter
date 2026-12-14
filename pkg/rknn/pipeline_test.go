@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"testing"
@@ -647,6 +648,19 @@ func TestSDXLCFGDetectionAndGuidanceMath(t *testing.T) {
 		}
 	})
 
+	t.Run("UNet _name_or_path identifies LCM when pipeline directory does not", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "scooter-segmind-ssd-1b-3588")
+		writeFile(filepath.Join(dir, "scheduler", "scheduler_config.json"), `{"_class_name":"EulerDiscreteScheduler"}`)
+		writeFile(filepath.Join(dir, "unet", "config.json"), `{"_name_or_path":"lcm-ssd-1b/unet","time_cond_proj_dim":null}`)
+		p := &Pipeline{ModelDir: dir, VAEScale: sdxlVAEScaleFactor}
+		if err := configurePipelineFromUNetIO(p, unet5, unetOut, 4); err != nil {
+			t.Fatalf("configurePipelineFromUNetIO() error = %v", err)
+		}
+		if p.UseCFG || p.Sched.Mode != "lcm" {
+			t.Fatalf("got UseCFG=%v mode=%s, want false lcm from UNet metadata", p.UseCFG, p.Sched.Mode)
+		}
+	})
+
 	t.Run("requires timestep_cond when time_cond_proj_dim is set", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "custom-ssd-1b")
 		writeFile(filepath.Join(dir, "scheduler", "scheduler_config.json"), `{"_class_name":"EulerDiscreteScheduler"}`)
@@ -654,6 +668,28 @@ func TestSDXLCFGDetectionAndGuidanceMath(t *testing.T) {
 		p := &Pipeline{ModelDir: dir, VAEScale: sdxlVAEScaleFactor}
 		if err := configurePipelineFromUNetIO(p, unet5, unetOut, 4); err == nil {
 			t.Fatal("configurePipelineFromUNetIO() succeeded without required timestep_cond input")
+		}
+	})
+
+	t.Run("uses the UNet override config instead of the pipeline sidecar", func(t *testing.T) {
+		baseDir := filepath.Join(t.TempDir(), "custom-standard-sdxl")
+		overrideDir := filepath.Join(t.TempDir(), "lcm-unet")
+		writeFile(filepath.Join(baseDir, "scheduler", "scheduler_config.json"), `{"_class_name":"EulerDiscreteScheduler"}`)
+		writeFile(filepath.Join(baseDir, "unet", "config.json"), `{"time_cond_proj_dim":256}`)
+		writeFile(filepath.Join(overrideDir, "unet", "config.json"), `{"time_cond_proj_dim":null}`)
+
+		overrideModel := filepath.Join(overrideDir, "unet", "model.rknn")
+		configPath := resolveUNetConfigPath(baseDir, overrideModel)
+		if want := filepath.Join(overrideDir, "unet", "config.json"); configPath != want {
+			t.Fatalf("resolveUNetConfigPath() = %q, want %q", configPath, want)
+		}
+
+		p := &Pipeline{ModelDir: baseDir, unetConfigPath: configPath}
+		if err := configurePipelineFromUNetIO(p, unet5, unetOut, 4); err != nil {
+			t.Fatalf("configurePipelineFromUNetIO() error = %v", err)
+		}
+		if !p.UseCFG || p.Sched.Mode != "euler" {
+			t.Fatalf("got UseCFG=%v mode=%s, want true euler from the selected UNet config", p.UseCFG, p.Sched.Mode)
 		}
 	})
 
@@ -794,6 +830,37 @@ func TestSchedulerConfigAndStepConsistency(t *testing.T) {
 	})
 }
 
+func TestInitLatentsAndLCMNoiseShareRandomStream(t *testing.T) {
+	const seed = int64(123)
+	p := &Pipeline{
+		Sched:  NewScheduler(2, "lcm"),
+		Height: 16,
+		Width:  16,
+	}
+	latents, _, _ := p.initLatents(seed)
+	referenceRNG := rand.New(rand.NewSource(seed))
+	for i, got := range latents {
+		want := float32(referenceRNG.NormFloat64())
+		if got != want {
+			t.Fatalf("initial latent[%d] = %g, want %g", i, got, want)
+		}
+	}
+
+	noise := p.Sched.nextLCMNoise(len(latents))
+	if len(noise) != len(latents) {
+		t.Fatalf("scheduler noise has %d values, want %d", len(noise), len(latents))
+	}
+	for i, got := range noise {
+		want := float32(referenceRNG.NormFloat64())
+		if got != want {
+			t.Errorf("scheduler noise[%d] = %g, want next shared-stream value %g", i, got, want)
+		}
+		if got == latents[i] {
+			t.Errorf("scheduler noise[%d] repeats the initial latent value %g", i, got)
+		}
+	}
+}
+
 func TestGenerateWithNegativeHonorsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -892,4 +959,39 @@ func TestTensorMemToRGBAAndInPlaceStep(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCLIPSkipSelection(t *testing.T) {
+	outs := [][]float32{
+		make([]float32, 77*768),
+		make([]float32, 77*768),
+		make([]float32, 77*768),
+	}
+	for i := range outs[0] {
+		outs[0][i] = 10.0
+	}
+	for i := range outs[1] {
+		outs[1][i] = 11.0
+	}
+	for i := range outs[2] {
+		outs[2][i] = 12.0
+	}
+
+	attrs := []TensorAttr{
+		makeTestTensorAttr(0, "hidden_states.10", RKNN_TENSOR_FLOAT32, 1, 77, 768),
+		makeTestTensorAttr(1, "hidden_states.11", RKNN_TENSOR_FLOAT32, 1, 77, 768),
+		makeTestTensorAttr(2, "hidden_states.12", RKNN_TENSOR_FLOAT32, 1, 77, 768),
+	}
+
+	p2 := &Pipeline{ClipSkip: 2}
+	got2, ok := p2.selectPenultimateHiddenState(outs, attrs, 77*768)
+	if !ok || got2[0] != 10.0 {
+		t.Errorf("ClipSkip=2: got value %v, want 10.0", got2[0])
+	}
+
+	p1 := &Pipeline{ClipSkip: 1}
+	got1, ok := p1.selectPenultimateHiddenState(outs, attrs, 77*768)
+	if !ok || got1[0] != 11.0 {
+		t.Errorf("ClipSkip=1: got value %v, want 11.0", got1[0])
+	}
 }

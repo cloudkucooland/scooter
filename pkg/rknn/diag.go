@@ -74,6 +74,16 @@ func (s TensorStats) String() string {
 		s.Count, s.Min, s.Max, s.Mean, s.Std, s.NaNCount, s.InfCount)
 }
 
+func diagnosticsEnabled() bool {
+	return os.Getenv("RKNN_DEBUG_DIAG") == "1"
+}
+
+func diagPrintf(format string, args ...any) {
+	if diagnosticsEnabled() {
+		fmt.Printf(format, args...)
+	}
+}
+
 func tensorFmtName(f uint32) string {
 	switch f {
 	case RKNN_TENSOR_NCHW:
@@ -110,10 +120,15 @@ func formatDims(attr TensorAttr) string {
 
 // DumpSubmodelIO prints the exact RKNN TensorAttr metadata for every submodel.
 // Check for:
-//   - SizeWithPad > Size (stride padding can cause vertical striping if unread)
+//   - WStride/HStride values that require non-packed tensor access
+//   - SizeWithPad > Size (allocation size; it does not by itself define row pitch)
 //   - Fmt mismatches (NCHW vs NHWC)
 //   - Unexpected quantization types (TYPE(...) other than FLOAT16/FLOAT32)
 func (p *Pipeline) DumpSubmodelIO() error {
+	if err := p.WriteEffectiveConfig(os.Stdout); err != nil {
+		return err
+	}
+
 	submodels := []string{"text_encoder", "unet", "vae_decoder"}
 	if !p.IsSD15 {
 		submodels = append([]string{"text_encoder", "text_encoder_2"}, submodels[1:]...)
@@ -142,14 +157,14 @@ func (p *Pipeline) DumpSubmodelIO() error {
 
 		fmt.Printf("\n=== Submodel: %s ===\n", sub)
 		for _, a := range ins {
-			fmt.Printf("  IN [%d] name=%q dims=%s fmt=%s type=%s nElems=%d size=%d sizeWithPad=%d\n",
+			fmt.Printf("  IN [%d] name=%q dims=%s fmt=%s type=%s nElems=%d size=%d sizeWithPad=%d wStride=%d hStride=%d\n",
 				a.Index, normalizedTensorName(a), formatDims(a), tensorFmtName(a.Fmt),
-				tensorTypeName(a.Type), a.NElems, a.Size, a.SizeWithPad)
+				tensorTypeName(a.Type), a.NElems, a.Size, a.SizeWithPad, a.WStride, a.HStride)
 		}
 		for _, a := range outs {
-			fmt.Printf("  OUT[%d] name=%q dims=%s fmt=%s type=%s nElems=%d size=%d sizeWithPad=%d\n",
+			fmt.Printf("  OUT[%d] name=%q dims=%s fmt=%s type=%s nElems=%d size=%d sizeWithPad=%d wStride=%d hStride=%d\n",
 				a.Index, normalizedTensorName(a), formatDims(a), tensorFmtName(a.Fmt),
-				tensorTypeName(a.Type), a.NElems, a.Size, a.SizeWithPad)
+				tensorTypeName(a.Type), a.NElems, a.Size, a.SizeWithPad, a.WStride, a.HStride)
 		}
 	}
 	return nil
@@ -200,8 +215,8 @@ func (p *Pipeline) GenerateWithDiagnostics(ctx context.Context, prompt string, s
 	if err != nil {
 		return nil, fmt.Errorf("encodeDualText: %w", err)
 	}
-	fmt.Printf("[DIAG] promptEmbeds: %s\n", ComputeTensorStats(promptEmbeds))
-	fmt.Printf("[DIAG] pooledEmbeds: %s\n", ComputeTensorStats(pooledEmbeds))
+	diagPrintf("[DIAG] promptEmbeds: %s\n", ComputeTensorStats(promptEmbeds))
+	diagPrintf("[DIAG] pooledEmbeds: %s\n", ComputeTensorStats(pooledEmbeds))
 	_ = SaveFloat32Bin(filepath.Join(outDir, "prompt_embeds.bin"), promptEmbeds)
 	_ = SaveFloat32Bin(filepath.Join(outDir, "pooled_embeds.bin"), pooledEmbeds)
 
@@ -221,7 +236,7 @@ func (p *Pipeline) GenerateWithDiagnostics(ctx context.Context, prompt string, s
 	}
 
 	latents, latentH, latentW := p.initLatents(seed)
-	fmt.Printf("[DIAG] initLatents (seed=%d): %s\n", seed, ComputeTensorStats(latents))
+	diagPrintf("[DIAG] initLatents (seed=%d): %s\n", seed, ComputeTensorStats(latents))
 	_ = SaveFloat32Bin(filepath.Join(outDir, "latents_init.bin"), latents)
 
 	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
@@ -231,13 +246,13 @@ func (p *Pipeline) GenerateWithDiagnostics(ctx context.Context, prompt string, s
 		0, 0,
 		float32(p.Height), float32(p.Width),
 	}
-	fmt.Printf("[DIAG] guidanceScale=%.3f timestepCond: %s\n", guidanceScale, ComputeTensorStats(timestepCond))
+	diagPrintf("[DIAG] guidanceScale=%.3f timestepCond: %s\n", guidanceScale, ComputeTensorStats(timestepCond))
 
 	binding, err := resolveSDXLUNetInputs(inputsAttr, len(latents), len(promptEmbeds), len(timestepCond), len(timeIDs), len(pooledEmbeds))
 	if err != nil {
 		return nil, err
 	}
-	fmt.Printf("[DIAG] SDXL UNet binding: %+v\n", binding)
+	diagPrintf("[DIAG] SDXL UNet binding: %+v\n", binding)
 
 	minSizes := map[int]uint64{
 		binding.sampleIdx:              uint64(len(latents)),
@@ -299,7 +314,7 @@ func (p *Pipeline) GenerateWithDiagnostics(ctx context.Context, prompt string, s
 		}
 
 		if bufs.outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
-			rawOut, err = bufs.runAndReadFirstOutputInto(rawOut)
+			rawOut, _ = bufs.runAndReadFirstOutputInto(rawOut)
 			condOut, err = p.formatLatentFromOutputInto(condOut, rawOut, bufs.outputsAttr[0], latentH, latentW)
 		} else {
 			condOut, err = bufs.runAndReadFirstOutputInto(condOut)
@@ -308,13 +323,13 @@ func (p *Pipeline) GenerateWithDiagnostics(ctx context.Context, prompt string, s
 			return nil, err
 		}
 
-		fmt.Printf("[DIAG] step=%d t=%d unetOut: %s\n", stepNum, timestep, ComputeTensorStats(condOut))
+		diagPrintf("[DIAG] step=%d t=%d unetOut: %s\n", stepNum, timestep, ComputeTensorStats(condOut))
 		if stepNum == 0 {
 			_ = SaveFloat32Bin(filepath.Join(outDir, "unet_step0_out.bin"), condOut)
 		}
 
 		latents = p.Sched.StepInto(latents, condOut, timestep, latents)
-		fmt.Printf("[DIAG] step=%d t=%d latentsNext: %s\n", stepNum, timestep, ComputeTensorStats(latents))
+		diagPrintf("[DIAG] step=%d t=%d latentsNext: %s\n", stepNum, timestep, ComputeTensorStats(latents))
 	}
 
 	// Release UNet IO buffers and handle before initializing the large VAE decoder on CMA.
@@ -382,7 +397,7 @@ func (p *Pipeline) DecodeVAEWithDiagnostics(latents []float32, outDir string) (*
 	if err != nil {
 		return nil, err
 	}
-	fmt.Printf("[DIAG] vaeRawOut (expected roughly [-1, 1]): %s\n", ComputeTensorStats(rawOut))
+	diagPrintf("[DIAG] vaeRawOut (expected roughly [-1, 1]): %s\n", ComputeTensorStats(rawOut))
 	if outDir != "" {
 		_ = SaveFloat32Bin(filepath.Join(outDir, "vae_raw_out.bin"), rawOut)
 	}

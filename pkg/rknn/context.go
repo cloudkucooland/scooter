@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"codeberg.org/indievisible/scooter/pkg/npu"
+	"github.com/ebitengine/purego"
 )
 
 type RKNNContext struct {
@@ -205,6 +206,59 @@ func (c *RKNNContext) SetIOMem(mem *TensorMem, attr *TensorAttr) error {
 		return fmt.Errorf("rknn_set_io_mem failed for tensor index %d: %d", attr.Index, ret)
 	}
 	return nil
+}
+
+func (c *RKNNContext) MemSync(mem *TensorMem, mode uint32) error {
+	npu.Lock()
+	defer npu.Unlock()
+	if c.handle == 0 || rknnMemSyncSym == 0 || mem == nil {
+		return nil
+	}
+	if rknnMemSyncFn == nil {
+		purego.RegisterFunc(&rknnMemSyncFn, rknnMemSyncSym)
+	}
+	_ = rknnMemSyncFn(c.handle, mem, mode)
+	return nil
+}
+
+func (c *RKNNContext) QuerySDKVersion() (apiVersion, driverVersion string, err error) {
+	npu.Lock()
+	defer npu.Unlock()
+	if c.handle == 0 {
+		return "", "", fmt.Errorf("context not initialized")
+	}
+	var ver struct {
+		ApiVersion    [128]byte
+		DriverVersion [128]byte
+	}
+	if ret := rknnQuery(c.handle, RKNN_QUERY_SDK_VERSION, unsafe.Pointer(&ver), uint32(unsafe.Sizeof(ver))); ret != 0 {
+		return "", "", fmt.Errorf("rknn_query SDK_VERSION failed: %d", ret)
+	}
+	apiVersion = unixString(ver.ApiVersion[:])
+	driverVersion = unixString(ver.DriverVersion[:])
+	return apiVersion, driverVersion, nil
+}
+
+func (c *RKNNContext) QueryCustomString() (string, error) {
+	npu.Lock()
+	defer npu.Unlock()
+	if c.handle == 0 {
+		return "", fmt.Errorf("context not initialized")
+	}
+	var buf [2048]byte
+	if ret := rknnQuery(c.handle, RKNN_QUERY_CUSTOM_STRING, unsafe.Pointer(&buf[0]), uint32(len(buf))); ret != 0 {
+		return "", fmt.Errorf("rknn_query CUSTOM_STRING failed: %d", ret)
+	}
+	return unixString(buf[:]), nil
+}
+
+func unixString(b []byte) string {
+	for i, v := range b {
+		if v == 0 {
+			return string(b[:i])
+		}
+	}
+	return string(b)
 }
 
 func (c *RKNNContext) Close() error {

@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+func TestDiagnosticsEnabled(t *testing.T) {
+	t.Setenv("RKNN_DEBUG_DIAG", "0")
+	if diagnosticsEnabled() {
+		t.Fatal("diagnosticsEnabled() = true when RKNN_DEBUG_DIAG is not 1")
+	}
+
+	t.Setenv("RKNN_DEBUG_DIAG", "1")
+	if !diagnosticsEnabled() {
+		t.Fatal("diagnosticsEnabled() = false when RKNN_DEBUG_DIAG is 1")
+	}
+}
+
 func TestSDXLDiagnostics(t *testing.T) {
 	modelDir := os.Getenv("SDXL_MODEL_DIR")
 	if modelDir == "" {
