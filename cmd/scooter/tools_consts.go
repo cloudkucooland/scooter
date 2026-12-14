@@ -725,6 +725,10 @@ func getImageTools() []Tool {
 							Type:        "number",
 							Description: "Optional guidance scale for image generation (default 1.5 for LCM, 7.5 for CFG/Euler; range 1.0-2.0 for LCM, 1.0-15.0 for CFG/Euler).",
 						},
+						"clip_skip": {
+							Type:        "integer",
+							Description: "Optional number of CLIP layers to skip (default 2).",
+						},
 					},
 					Required: []string{"prompt"},
 				},
@@ -764,6 +768,7 @@ type GenerateImageArgs struct {
 	Steps         FlexibleInt   `json:"steps,omitempty"`
 	Seed          int64         `json:"seed,omitempty"`
 	GuidanceScale FlexibleFloat `json:"guidance_scale,omitempty"`
+	ClipSkip      FlexibleInt   `json:"clip_skip,omitempty"`
 }
 
 type DescribeImageArgs struct {

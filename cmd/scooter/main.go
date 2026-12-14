@@ -348,6 +348,12 @@ func main() {
 				Value: 0.0,
 				Usage: "RKNN VAE scale factor override for --imagine",
 			},
+			&cli.IntFlag{
+				Name:    "clip-skip",
+				Aliases: []string{"skip-clip-steps"},
+				Value:   0,
+				Usage:   "Number of CLIP layers to skip for --imagine (default 0 / model default 2)",
+			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.Bool("debug") {
@@ -426,6 +432,7 @@ func main() {
 					int(cmd.Int("steps")),
 					int64(cmd.Int("seed")),
 					float32(cmd.Float64("guidance")),
+					int(cmd.Int("clip-skip")),
 					nil,
 				)
 				if err != nil {
