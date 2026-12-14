@@ -13,9 +13,8 @@ RKNN_VENV="${VENV_DIR}/rknn-232"
 RKNN_WHL="${BASE_DIR}/rknn-toolkit2/rknn-toolkit2/packages/arm64/rknn_toolkit2-2.3.2-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
 
 SEG_SRC="${SRC_DIR}/segmind-SSD-1B"
-# LCM_SRC="${SRC_DIR}/latent-consistency-lcm-ssd-1b"
-# ONNX_OUT="${SRC_DIR}/onnx-lcm-ssd-1b"
-ONNX_OUT="${SRC_DIR}/onnx-segmind-ssd-1b"
+LCM_SRC="${SRC_DIR}/latent-consistency-lcm-ssd-1b"
+ONNX_OUT="${SRC_DIR}/onnx-lcm-ssd-1b"
 RKNN_OUT="${BASE_DIR}/rknn-models/scooter-segmind-ssd-1b-3588"
 
 EXPORT_SCRIPT="${SCRIPT_DIR}/export_ssd1b_segmind_onnx.py"
@@ -68,8 +67,7 @@ if ! "${RKNN_VENV}/bin/python" -c "import rknn.api" >/dev/null 2>&1; then
 fi
 
 # 3. Verify required source directories and helper scripts
-# for req in "${SEG_SRC}" "${LCM_SRC}" "${EXPORT_SCRIPT}" "${CONVERT_SCRIPT}"; do
-for req in "${SEG_SRC}" "${EXPORT_SCRIPT}" "${CONVERT_SCRIPT}"; do
+for req in "${SEG_SRC}" "${LCM_SRC}" "${EXPORT_SCRIPT}" "${CONVERT_SCRIPT}"; do
   if [ ! -e "${req}" ]; then
     echo "ERROR: Missing required path: ${req}"
     exit 1
@@ -88,17 +86,16 @@ PY
 fi
 
 # 4. Export ONNX models (opset 14 avoids Split shape-inference errors during fold_constant)
-#  --lcm-unet-src "${LCM_SRC}" \
 echo "[onnx] Exporting text_encoder, text_encoder_2, vae_decoder..."
 "${ONNX_VENV}/bin/python" "${EXPORT_SCRIPT}" \
   --base-src "${SEG_SRC}" \
   --dst "${ONNX_OUT}" \
   --height "${HEIGHT}" \
+  --lcm-unet-src "${LCM_SRC}" \
   --width "${WIDTH}" \
   --opset "${OPSET}" \
   --subs text_encoder text_encoder_2 vae_decoder
 
-#  --lcm-unet-src "${LCM_SRC}" \
 echo "[onnx] Exporting unet..."
 "${ONNX_VENV}/bin/python" "${EXPORT_SCRIPT}" \
   --base-src "${SEG_SRC}" \
@@ -106,6 +103,7 @@ echo "[onnx] Exporting unet..."
   --height "${HEIGHT}" \
   --width "${WIDTH}" \
   --opset "${OPSET}" \
+  --lcm-unet-src "${LCM_SRC}" \
   --subs unet
 
 # 5. Convert auxiliary submodels to RKNN (2.5.0)

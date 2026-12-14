@@ -102,8 +102,8 @@ def main() -> None:
     parser.add_argument(
         "--base-src",
         type=Path,
-        default=Path("/home/scot/3588-stuff/src/segmind-SSD-1B"),
-        help="Path to downloaded segmind/SSD-1B Diffusers directory",
+        default=Path("/home/scot/3588-stuff/src/anime-SSD-1B"),
+        help="Path to downloaded anime/SSD-1B Diffusers directory",
     )
     parser.add_argument(
         "--lcm-unet-src",
@@ -114,7 +114,7 @@ def main() -> None:
     parser.add_argument(
         "--dst",
         type=Path,
-        default=Path("/home/scot/3588-stuff/src/onnx-segmind-ssd-1b"),
+        default=Path("/home/scot/3588-stuff/src/onnx-anime-ssd-1b"),
         help="Output ONNX staging directory",
     )
     parser.add_argument("--height", type=int, default=1024, help="Target image height (e.g., 1024)")

@@ -59,7 +59,7 @@ def convert_pipeline_component(onnx_path: str, resolution_list: List[List[int]],
 
     # pre-process config
     print('--> Config model')
-    rknn.config(target_platform=target_platform, optimization_level=3, single_core_mode=True,
+    rknn.config(target_platform=target_platform, optimization_level=4, single_core_mode=True,
                 dynamic_input= input_size_list if use_dynamic_shape else None)
     print('done')
 

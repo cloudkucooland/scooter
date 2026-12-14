@@ -7,14 +7,13 @@ SCRIPT_DIR="/home/scot/projects/scooter/scripts/imgen-model-convert"
 SRC_DIR="${BASE_DIR}/src"
 VENV_DIR="${BASE_DIR}/venvs"
 ONNX_VENV="${VENV_DIR}/onnx-export"
-RKNN_VENV="${VENV_DIR}/rknn-250"
+RKNN_VENV="${VENV_DIR}/rknn-232"
 
-RKNN_WHL="${BASE_DIR}/rknn-toolkit2/rknn-toolkit2/packages/arm64/rknn_toolkit2-2.5.0-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
+RKNN_WHL="${BASE_DIR}/rknn-toolkit2/rknn-toolkit2/packages/arm64/rknn_toolkit2-2.3.2-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
 
-SEG_SRC="${SRC_DIR}/segmind-SSD-1B"
-ONNX_OUT="${SRC_DIR}/onnx-segmind-ssd-1b"
-RKNN_OUT="${BASE_DIR}/rknn-models/scooter-segmind-ssd-1b-3588"
-FALLBACK_RKNN="${BASE_DIR}/rknn-models/danielferr85-lcm-ssd-1b-rknn-2.3.2-rk3588"
+SEG_SRC="${SRC_DIR}/anime-SSD-1B"
+ONNX_OUT="${SRC_DIR}/onnx-anime-ssd-1b"
+RKNN_OUT="${BASE_DIR}/rknn-models/scooter-anime-ssd-1b-3588"
 
 EXPORT_SCRIPT="${SCRIPT_DIR}/export_ssd1b_segmind_onnx.py"
 CONVERT_SCRIPT="${SCRIPT_DIR}/convert_submodel.py"
@@ -142,15 +141,8 @@ UNET_RC=$?
 set -e
 
 if [ "${UNET_RC}" -ne 0 ] || [ ! -s "${RKNN_OUT}/unet/model.rknn" ]; then
-  echo "[warn] UNet build exited with code ${UNET_RC} (expected if 2.5.0 segfaults in fuse_ops)."
-  if [ -f "${FALLBACK_RKNN}/unet/model.rknn" ]; then
-    echo "[fallback] Copying unet/model.rknn and config.json from ${FALLBACK_RKNN}"
-    cp "${FALLBACK_RKNN}/unet/model.rknn" "${RKNN_OUT}/unet/model.rknn"
-    cp "${FALLBACK_RKNN}/unet/config.json" "${RKNN_OUT}/unet/config.json"
-  else
-    echo "ERROR: UNet build failed and fallback UNet not found at ${FALLBACK_RKNN}/unet/model.rknn"
-    exit 1
-  fi
+  echo "[warn] UNet build exited with code ${UNET_RC} ."
+  exit 1
 fi
 
 # 7. Copy configs, tokenizers, scheduler, and model_index.json from segmind-SSD-1B
