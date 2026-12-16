@@ -92,6 +92,79 @@ var availableCommands = []struct {
 	{"/quit", "Exit Scooter"},
 }
 
+func (m model) getPopupMatches() []string {
+	val := m.textarea.Value()
+	trimmed := strings.TrimSpace(val)
+	if !strings.HasPrefix(trimmed, "/") {
+		return nil
+	}
+
+	parts := strings.Fields(trimmed)
+	if len(parts) == 0 {
+		return nil
+	}
+
+	cmd := strings.ToLower(parts[0])
+
+	if strings.Contains(val, " ") {
+		if cmd == "/model" {
+			query := strings.Join(parts[1:], " ")
+			models := rkllm.ListRKLLMModels()
+			var matches []string
+			for _, mdl := range models {
+				if query == "" || strings.Contains(strings.ToLower(mdl), strings.ToLower(query)) {
+					matches = append(matches, mdl)
+				}
+			}
+			if len(matches) == 0 {
+				matches = models
+			}
+			return matches
+		}
+		if cmd == "/imagegenmodel" {
+			query := strings.Join(parts[1:], " ")
+			models := rknn.ListRKNNModels()
+			var matches []string
+			for _, mdl := range models {
+				if strings.HasPrefix(mdl, "No ") {
+					continue
+				}
+				if query == "" || strings.Contains(strings.ToLower(mdl), strings.ToLower(query)) {
+					matches = append(matches, mdl)
+				}
+			}
+			if len(matches) == 0 {
+				matches = models
+			}
+			return matches
+		}
+		if cmd == "/visionmodel" {
+			query := strings.Join(parts[1:], " ")
+			models := rknn.ListRKNNVisionModels()
+			var matches []string
+			for _, mdl := range models {
+				if query == "" || strings.Contains(strings.ToLower(mdl), strings.ToLower(query)) {
+					matches = append(matches, mdl)
+				}
+			}
+			if len(matches) == 0 {
+				matches = models
+			}
+			return matches
+		}
+		return nil
+	}
+
+	prefix := strings.ToLower(trimmed)
+	var matches []string
+	for _, c := range availableCommands {
+		if strings.HasPrefix(strings.ToLower(c.cmd), prefix) {
+			matches = append(matches, c.cmd)
+		}
+	}
+	return matches
+}
+
 func (m model) renderAutocompletePopup() string {
 	val := strings.TrimSpace(m.textarea.Value())
 	if !strings.HasPrefix(val, "/") {
@@ -99,154 +172,61 @@ func (m model) renderAutocompletePopup() string {
 	}
 
 	lowerVal := strings.ToLower(val)
-
-	if strings.HasPrefix(lowerVal, "/model") {
-		query := ""
-		if strings.HasPrefix(lowerVal, "/model ") {
-			query = strings.TrimSpace(val[len("/model "):])
-		} else if len(val) > len("/model") {
-			query = strings.TrimSpace(val[len("/model"):])
-		}
-
-		models := rkllm.ListRKLLMModels()
-		var matches []string
-		for _, mdl := range models {
-			if query == "" || strings.Contains(strings.ToLower(mdl), strings.ToLower(query)) {
-				matches = append(matches, mdl)
-			}
-		}
-
-		if len(matches) == 0 {
-			matches = models
-		}
-
-		var popupLines []string
-		popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render(" ── RKLLM Models ── "))
-		for _, match := range matches {
-			displayMatch := match
-			if filepath.IsAbs(match) {
-				displayMatch = filepath.Base(match) + " (" + match + ")"
-			}
-			line := fmt.Sprintf(" %s ", displayMatch)
-			popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(line))
-		}
-
-		popupBoxStyle := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("63")).
-			Background(lipgloss.Color("235")).
-			Padding(0, 1)
-
-		return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
-	}
-
-	if strings.HasPrefix(lowerVal, "/imagegenmodel") {
-		query := ""
-		if strings.HasPrefix(lowerVal, "/imagegenmodel ") {
-			query = strings.TrimSpace(val[len("/imagegenmodel "):])
-		} else if len(val) > len("/imagegenmodel") {
-			query = strings.TrimSpace(val[len("/imagegenmodel"):])
-		}
-
-		models := rknn.ListRKNNModels()
-		var matches []string
-		for _, mdl := range models {
-			if strings.HasPrefix(mdl, "No ") {
-				continue
-			}
-			if query == "" || strings.Contains(strings.ToLower(mdl), strings.ToLower(query)) {
-				matches = append(matches, mdl)
-			}
-		}
-
-		if len(matches) == 0 {
-			matches = models
-		}
-
-		var popupLines []string
-		popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render(" ── RKNN Models ── "))
-		for _, match := range matches {
-			displayMatch := match
-			if filepath.IsAbs(match) {
-				displayMatch = filepath.Base(match) + " (" + match + ")"
-			}
-			line := fmt.Sprintf(" %s ", displayMatch)
-			popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(line))
-		}
-
-		popupBoxStyle := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("63")).
-			Background(lipgloss.Color("235")).
-			Padding(0, 1)
-
-		return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
-	}
-
-	if strings.HasPrefix(lowerVal, "/visionmodel") && !strings.HasPrefix(lowerVal, "/visionmodels") {
-		query := ""
-		if strings.HasPrefix(lowerVal, "/visionmodel ") {
-			query = strings.TrimSpace(val[len("/visionmodel "):])
-		} else if len(val) > len("/visionmodel") {
-			query = strings.TrimSpace(val[len("/visionmodel"):])
-		}
-
-		models := rknn.ListRKNNVisionModels()
-		var matches []string
-		for _, mdl := range models {
-			if query == "" || strings.Contains(strings.ToLower(mdl), strings.ToLower(query)) {
-				matches = append(matches, mdl)
-			}
-		}
-
-		if len(matches) == 0 {
-			matches = models
-		}
-
-		var popupLines []string
-		popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render(" ── Vision Models ── "))
-		for _, match := range matches {
-			displayMatch := match
-			if filepath.IsAbs(match) {
-				displayMatch = filepath.Base(match) + " (" + match + ")"
-			}
-			line := fmt.Sprintf(" %s ", displayMatch)
-			popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(line))
-		}
-
-		popupBoxStyle := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("63")).
-			Background(lipgloss.Color("235")).
-			Padding(0, 1)
-
-		return popupBoxStyle.Render(strings.Join(popupLines, "\n"))
-	}
-
-	parts := strings.Fields(val)
-	prefix := ""
-	if len(parts) > 0 {
-		prefix = strings.ToLower(parts[0])
-	} else {
-		prefix = "/"
-	}
-
-	var matches []struct{ cmd, desc string }
-	for _, c := range availableCommands {
-		if strings.HasPrefix(strings.ToLower(c.cmd), prefix) {
-			matches = append(matches, c)
-		}
-	}
-
+	matches := m.getPopupMatches()
 	if len(matches) == 0 {
 		return ""
 	}
 
+	title := " ── Suggestions ── "
+	maxItems := 8
+	if strings.HasPrefix(lowerVal, "/model") {
+		title = " ── RKLLM Models ── "
+		maxItems = 6
+	} else if strings.HasPrefix(lowerVal, "/imagegenmodel") {
+		title = " ── RKNN Models ── "
+		maxItems = 6
+	} else if strings.HasPrefix(lowerVal, "/visionmodel") && !strings.HasPrefix(lowerVal, "/visionmodels") {
+		title = " ── Vision Models ── "
+		maxItems = 6
+	}
+
 	var popupLines []string
-	popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render(" ── Suggestions ── "))
-	for _, match := range matches {
-		line := fmt.Sprintf(" %-10s - %s ", match.cmd, match.desc)
-		popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(line))
+	popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render(title))
+
+	total := len(matches)
+	displayMatches := matches
+	if total > maxItems {
+		displayMatches = matches[:maxItems]
+	}
+
+	for idx, match := range displayMatches {
+		displayMatch := match
+		if (strings.HasPrefix(lowerVal, "/model") || strings.HasPrefix(lowerVal, "/imagegenmodel") || strings.HasPrefix(lowerVal, "/visionmodel")) && filepath.IsAbs(match) {
+			displayMatch = filepath.Base(match) + " (" + match + ")"
+		} else if !strings.HasPrefix(lowerVal, "/model") && !strings.HasPrefix(lowerVal, "/imagegenmodel") && !strings.HasPrefix(lowerVal, "/visionmodel") {
+			desc := ""
+			for _, ac := range availableCommands {
+				if ac.cmd == match {
+					desc = ac.desc
+					break
+				}
+			}
+			if desc != "" {
+				displayMatch = fmt.Sprintf("%-12s - %s", match, desc)
+			}
+		}
+
+		line := fmt.Sprintf("  %s ", displayMatch)
+		if idx == m.popupIndex {
+			line = fmt.Sprintf("> %s ", displayMatch)
+			popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("229")).Background(lipgloss.Color("62")).Bold(true).Render(line))
+		} else {
+			popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(line))
+		}
+	}
+
+	if total > maxItems {
+		popupLines = append(popupLines, lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Render(fmt.Sprintf(" ... and %d more (Up/Down to navigate, Tab to select) ", total-maxItems)))
 	}
 
 	popupBoxStyle := lipgloss.NewStyle().
@@ -263,9 +243,6 @@ func (m model) View() tea.View {
 	autocomplete := m.renderAutocompletePopup()
 
 	middle := statusBar
-	if autocomplete != "" {
-		middle = autocomplete + "\n" + statusBar
-	}
 
 	content := fmt.Sprintf(
 		"%s\n%s\n%s\n%s",
@@ -274,6 +251,18 @@ func (m model) View() tea.View {
 		middle,
 		m.textarea.View(),
 	)
+
+	if autocomplete != "" {
+		w := m.termWidth
+		if w <= 0 {
+			w = 80
+		}
+		h := m.termHeight
+		if h <= 0 {
+			h = 24
+		}
+		content = lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, autocomplete)
+	}
 
 	v := tea.NewView(content)
 	v.AltScreen = true

@@ -47,6 +47,9 @@ type model struct {
 	seenToolCalls       map[string]bool
 	historyGeneration   uint64
 	activeCollection    string
+	termWidth           int
+	termHeight          int
+	popupIndex          int
 }
 
 type streamRenderTick struct{}

@@ -277,82 +277,237 @@ func main() {
 				Aliases: []string{"p"},
 				Usage:   "Run a single prompt non-interactively and exit",
 			},
-			&cli.StringFlag{
-				Name:    "ingest",
-				Aliases: []string{"i"},
-				Usage:   "Ingest a file or glob pattern directly into knowledge base",
-			},
-			&cli.StringFlag{
-				Name:    "knowledge",
-				Aliases: []string{"k"},
-				Usage:   "Search the local knowledge base for a query and exit",
-			},
-			&cli.StringFlag{
-				Name:    "collection",
-				Aliases: []string{"c"},
-				Usage:   "Collection name for direct ingestion (defaults to 'main')",
-			},
 			&cli.BoolFlag{
 				Name:    "debug",
 				Aliases: []string{"d"},
 				Usage:   "Enable RKNN and RKLLM debug logging output",
 			},
-			&cli.StringFlag{
+		},
+		Commands: []*cli.Command{
+			{
 				Name:    "imagine",
 				Aliases: []string{"image", "g"},
-				Usage:   "Generate an image locally on the NPU from a text prompt and exit",
+				Usage:   "Generate an image locally on the NPU from a text prompt",
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "prompt",
+						Aliases: []string{"p"},
+						Usage:   "Text prompt for image generation",
+					},
+					&cli.StringFlag{
+						Name:    "output",
+						Aliases: []string{"o"},
+						Usage:   "Output PNG file path (defaults to scooter_<timestamp>.png)",
+					},
+					&cli.IntFlag{
+						Name:  "steps",
+						Value: 0,
+						Usage: "Number of denoising steps (default 0 [model default], range 1-30)",
+					},
+					&cli.IntFlag{
+						Name:  "seed",
+						Value: 0,
+						Usage: "Random seed (0 = random)",
+					},
+					&cli.Float64Flag{
+						Name:  "guidance",
+						Value: 0.0,
+						Usage: "Guidance scale",
+					},
+					&cli.StringFlag{
+						Name:    "negative",
+						Aliases: []string{"n"},
+						Value:   "",
+						Usage:   "Negative prompt",
+					},
+					&cli.StringFlag{
+						Name:    "vae-model",
+						Aliases: []string{"vae"},
+						Usage:   "RKNN VAE model path or file override",
+					},
+					&cli.StringFlag{
+						Name:    "unet-model",
+						Aliases: []string{"unet"},
+						Usage:   "RKNN UNet model path or file override",
+					},
+					&cli.Float64Flag{
+						Name:  "vae-scale",
+						Value: 0.0,
+						Usage: "RKNN VAE scale factor override",
+					},
+					&cli.IntFlag{
+						Name:    "clip-skip",
+						Aliases: []string{"skip-clip-steps"},
+						Value:   0,
+						Usage:   "Number of CLIP layers to skip",
+					},
+					&cli.StringFlag{
+						Name:  "img2img",
+						Usage: "Source image file path for image-to-image generation",
+					},
+					&cli.Float64Flag{
+						Name:  "strength",
+						Value: 0.75,
+						Usage: "Denoising strength for --img2img (0.0-1.0)",
+					},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					prompt := cmd.String("prompt")
+					if prompt == "" {
+						prompt = strings.Join(cmd.Args().Slice(), " ")
+					}
+					if prompt == "" {
+						return fmt.Errorf("prompt is required for imagine command")
+					}
+					modelArg := cmd.String("model")
+					if modelArg == "" {
+						modelArg = cmd.String("imagegen-model")
+					}
+					if modelArg == "" {
+						modelArg = config.GetConfiguredRKNNModel()
+					}
+					vaeArg := cmd.String("vae-model")
+					unetArg := cmd.String("unet-model")
+					vaeScaleArg := float32(cmd.Float64("vae-scale"))
+					summary, elapsed, err := generateImageFile(
+						context.Background(),
+						modelArg,
+						vaeArg,
+						unetArg,
+						vaeScaleArg,
+						prompt,
+						cmd.String("negative"),
+						cmd.String("output"),
+						int(cmd.Int("steps")),
+						int64(cmd.Int("seed")),
+						float32(cmd.Float64("guidance")),
+						int(cmd.Int("clip-skip")),
+						cmd.String("img2img"),
+						float32(cmd.Float64("strength")),
+						nil,
+					)
+					if err != nil {
+						return err
+					}
+					fmt.Printf("Generated %s in %.1fs\n", summary, elapsed.Seconds())
+					return nil
+				},
 			},
-			&cli.StringFlag{
+			{
 				Name:    "describe",
 				Aliases: []string{"desc"},
-				Usage:   "Describe an image file using the RKNN vision model and exit",
+				Usage:   "Describe an image file using the RKNN vision model",
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					path := cmd.Args().First()
+					if path == "" {
+						return fmt.Errorf("image path argument is required for describe command")
+					}
+					visionModel := cmd.String("vision-model")
+					summary, elapsed, err := describeImageFile(context.Background(), path, visionModel)
+					if err != nil {
+						return err
+					}
+					fmt.Printf("Described image in %.1fs:\n%s\n", elapsed.Seconds(), summary)
+					return nil
+				},
 			},
-			&cli.StringFlag{
-				Name:    "output",
-				Aliases: []string{"o"},
-				Usage:   "Output PNG file path for --imagine (defaults to scooter_<timestamp>.png)",
+			{
+				Name:    "detect",
+				Aliases: []string{"yolo"},
+				Usage:   "Detect objects and segmentation in an image file using YOLOv8",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "conf", Usage: "Confidence threshold (default 0.25)"},
+					&cli.StringFlag{Name: "iou", Usage: "IoU threshold (default 0.45)"},
+					&cli.BoolFlag{Name: "draw-detect", Usage: "Overlay detected object bounding boxes on the image and save as <image>_detect.png"},
+					&cli.StringFlag{Name: "output", Aliases: []string{"o"}, Usage: "Output image path for --draw-detect"},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					path := cmd.Args().First()
+					if path == "" {
+						return fmt.Errorf("image path argument is required for detect command")
+					}
+					visionModel := cmd.String("vision-model")
+					drawDetect := cmd.Bool("draw-detect")
+					outputPath := cmd.String("output")
+					summary, elapsed, err := detectImageFileWithOptions(context.Background(), path, visionModel, cmd.String("conf"), cmd.String("iou"), drawDetect, outputPath)
+					if err != nil {
+						return err
+					}
+					fmt.Printf("Detected objects in %.1fs:\n%s\n", elapsed.Seconds(), summary)
+					return nil
+				},
 			},
-			&cli.IntFlag{
-				Name:  "steps",
-				Value: 0,
-				Usage: "Number of denoising steps for --imagine (default 0 [model default], range 1-30)",
+			{
+				Name:  "pose",
+				Usage: "Detect human poses and keypoints in an image file using YOLOv8-pose",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "conf", Usage: "Confidence threshold (default 0.25)"},
+					&cli.StringFlag{Name: "iou", Usage: "IoU threshold (default 0.45)"},
+					&cli.BoolFlag{Name: "draw-pose", Usage: "Overlay detected pose keypoints and skeleton on the image and save as <image>_pose.png"},
+					&cli.StringFlag{Name: "output", Aliases: []string{"o"}, Usage: "Output image path for --draw-pose"},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					path := cmd.Args().First()
+					if path == "" {
+						return fmt.Errorf("image path argument is required for pose command")
+					}
+					visionModel := cmd.String("vision-model")
+					drawPose := cmd.Bool("draw-pose")
+					outputPath := cmd.String("output")
+					summary, elapsed, err := poseImageFileWithOptions(context.Background(), path, visionModel, cmd.String("conf"), cmd.String("iou"), drawPose, outputPath)
+					if err != nil {
+						return err
+					}
+					fmt.Printf("Detected poses in %.1fs:\n%s\n", elapsed.Seconds(), summary)
+					return nil
+				},
 			},
-			&cli.IntFlag{
-				Name:  "seed",
-				Value: 0,
-				Usage: "Random seed for --imagine (0 = random)",
+			{
+				Name:  "ingest",
+				Usage: "Ingest a file or glob pattern directly into knowledge base",
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "collection",
+						Aliases: []string{"c"},
+						Value:   "main",
+						Usage:   "Collection name",
+					},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					path := cmd.Args().First()
+					if path == "" {
+						return fmt.Errorf("ingest path argument is required")
+					}
+					collection := cmd.String("collection")
+					if collection == "" {
+						collection = "main"
+					}
+					return runDirectIngest(path, cmd.Args().Tail(), collection)
+				},
 			},
-			&cli.Float64Flag{
-				Name:  "guidance",
-				Value: 0.0,
-				Usage: "Guidance scale (default model value; LCM clamps to 1-2, CFG/Euler to 1-15)",
-			},
-			&cli.StringFlag{
-				Name:    "negative",
-				Aliases: []string{"n"},
-				Value:   "",
-				Usage:   "Negative prompt for CFG/Euler models (empty = built-in default, 'none' = blank)",
-			},
-			&cli.StringFlag{
-				Name:    "vae-model",
-				Aliases: []string{"vae"},
-				Usage:   "RKNN VAE model path or file override for --imagine",
-			},
-			&cli.StringFlag{
-				Name:    "unet-model",
-				Aliases: []string{"unet"},
-				Usage:   "RKNN UNet model path or file override for --imagine",
-			},
-			&cli.Float64Flag{
-				Name:  "vae-scale",
-				Value: 0.0,
-				Usage: "RKNN VAE scale factor override for --imagine",
-			},
-			&cli.IntFlag{
-				Name:    "clip-skip",
-				Aliases: []string{"skip-clip-steps"},
-				Value:   0,
-				Usage:   "Number of CLIP layers to skip for --imagine (default 0 / model default 2)",
+			{
+				Name:    "knowledge",
+				Aliases: []string{"search"},
+				Usage:   "Search the local knowledge base for a query",
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "collection",
+						Aliases: []string{"c"},
+						Value:   "main",
+						Usage:   "Collection name",
+					},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					query := strings.Join(cmd.Args().Slice(), " ")
+					if query == "" {
+						return fmt.Errorf("query argument is required for knowledge search")
+					}
+					collection := cmd.String("collection")
+					if collection == "" {
+						collection = "main"
+					}
+					return runDirectKnowledgeSearch(query, collection)
+				},
 			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -369,24 +524,6 @@ func main() {
 				return err
 			}
 
-			ingestPath := cmd.String("ingest")
-			if ingestPath != "" {
-				collection := cmd.String("collection")
-				if collection == "" {
-					collection = "main"
-				}
-				return runDirectIngest(ingestPath, cmd.Args().Slice(), collection)
-			}
-
-			knowledgeQuery := cmd.String("knowledge")
-			if knowledgeQuery != "" {
-				collection := cmd.String("collection")
-				if collection == "" {
-					collection = "main"
-				}
-				return runDirectKnowledgeSearch(knowledgeQuery, collection)
-			}
-
 			modelName := cmd.String("model")
 			if modelName == "" {
 				modelName = config.LoadConfig().DefaultModel
@@ -395,51 +532,6 @@ func main() {
 			promptText := cmd.String("prompt")
 			if promptText != "" {
 				return runNonInteractive(modelName, toolset, promptText)
-			}
-
-			describeImagePath := cmd.String("describe")
-			if describeImagePath != "" {
-				visionModel := cmd.String("vision-model")
-				summary, elapsed, err := describeImageFile(context.Background(), describeImagePath, visionModel)
-				if err != nil {
-					return err
-				}
-				fmt.Printf("Described image in %.1fs:\n%s\n", elapsed.Seconds(), summary)
-				return nil
-			}
-
-			imaginePrompt := cmd.String("imagine")
-			if imaginePrompt != "" {
-				modelArg := cmd.String("model")
-				if modelArg == "" {
-					modelArg = cmd.String("imagegen-model")
-				}
-				if modelArg == "" {
-					modelArg = config.GetConfiguredRKNNModel()
-				}
-				vaeArg := cmd.String("vae-model")
-				unetArg := cmd.String("unet-model")
-				vaeScaleArg := float32(cmd.Float64("vae-scale"))
-				summary, elapsed, err := generateImageFile(
-					context.Background(),
-					modelArg,
-					vaeArg,
-					unetArg,
-					vaeScaleArg,
-					imaginePrompt,
-					cmd.String("negative"),
-					cmd.String("output"),
-					int(cmd.Int("steps")),
-					int64(cmd.Int("seed")),
-					float32(cmd.Float64("guidance")),
-					int(cmd.Int("clip-skip")),
-					nil,
-				)
-				if err != nil {
-					return err
-				}
-				fmt.Printf("Generated %s in %.1fs\n", summary, elapsed.Seconds())
-				return nil
 			}
 
 			p := tea.NewProgram(initialModel())

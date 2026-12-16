@@ -222,7 +222,7 @@ func readPNGMetadata(r io.Reader) (map[string]string, error) {
 	return meta, nil
 }
 
-func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel string, vaeScale float32, prompt, negativePrompt, outputPath string, steps int, seed int64, guidanceScale float32, clipSkip int, progressFn func(step, total int)) (string, time.Duration, error) {
+func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel string, vaeScale float32, prompt, negativePrompt, outputPath string, steps int, seed int64, guidanceScale float32, clipSkip int, img2imgPath string, strength float32, progressFn func(step, total int)) (string, time.Duration, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return "", 0, fmt.Errorf("prompt is required")
@@ -280,10 +280,43 @@ func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel string
 		neg = DefaultCFGNegativePrompt
 	}
 
-	img, err := pipe.GenerateWithNegative(ctx, prompt, neg, seed, progressFn)
-	if err != nil {
-		return "", 0, err
+	var generatedImg *image.RGBA
+	if strings.TrimSpace(img2imgPath) != "" {
+		targetImgPath, err := validatePath(img2imgPath)
+		if err != nil {
+			if info, statErr := os.Stat(img2imgPath); statErr == nil && !info.IsDir() {
+				if abs, absErr := filepath.Abs(img2imgPath); absErr == nil {
+					targetImgPath = abs
+				} else {
+					targetImgPath = img2imgPath
+				}
+			} else {
+				return "", 0, err
+			}
+		}
+		f, err := os.Open(targetImgPath)
+		if err != nil {
+			return "", 0, fmt.Errorf("open img2img source image %s: %w", targetImgPath, err)
+		}
+		srcImg, _, err := image.Decode(f)
+		_ = f.Close()
+		if err != nil {
+			return "", 0, fmt.Errorf("decode img2img source image %s: %w", targetImgPath, err)
+		}
+		if strength <= 0 {
+			strength = 0.75
+		}
+		generatedImg, err = pipe.GenerateWithImg2ImgAndNegative(ctx, prompt, neg, srcImg, strength, seed, progressFn)
+		if err != nil {
+			return "", 0, err
+		}
+	} else {
+		generatedImg, err = pipe.GenerateWithNegative(ctx, prompt, neg, seed, progressFn)
+		if err != nil {
+			return "", 0, err
+		}
 	}
+	img := generatedImg
 
 	outDir := filepath.Dir(absOutPath)
 	if err := os.MkdirAll(outDir, 0755); err != nil {

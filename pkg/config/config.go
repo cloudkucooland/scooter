@@ -26,6 +26,7 @@ type Config struct {
 	RKLLMEnableThinking    bool   `json:"rkllm_enable_thinking"`
 	DefaultRKNNModel       string `json:"default_rknn_model"`
 	DefaultRKNNVisionModel string `json:"default_rknn_vision_model"`
+	DefaultRKNNYOLOModel   string `json:"default_rknn_yolo_model"`
 	RKNNModelsDir          string `json:"rknn_models_dir"`
 	RKNNLib                string `json:"rknn_lib"`
 	MaxGrepFileSize        int64  `json:"max_grep_file_size"`
@@ -57,6 +58,7 @@ var (
 		RKLLMCacheEnabled:      true,
 		DefaultRKNNModel:       "lcm-ssd-1b-rknn",
 		DefaultRKNNVisionModel: "resnet50-v2-7.rknn",
+		DefaultRKNNYOLOModel:   "v8s-seg",
 		RKNNLib:                "/usr/lib/librknnrt.so",
 		MaxGrepFileSize:        2 * 1024 * 1024,
 		MaxShellOutputSize:     64 * 1024,
@@ -390,6 +392,25 @@ func GetConfiguredRKNNVisionModel() string {
 		return def
 	}
 	return DefaultConfig.DefaultRKNNVisionModel
+}
+
+func GetConfiguredRKNNYOLOModel() string {
+	if env := strings.TrimSpace(os.Getenv("SCOOTER_RKNN_YOLO_MODEL")); env != "" {
+		return env
+	}
+	if env := strings.TrimSpace(os.Getenv("RKNN_YOLO_MODEL")); env != "" {
+		return env
+	}
+	if env := strings.TrimSpace(os.Getenv("SCOOTER_RKNN_DETECTION_MODEL")); env != "" {
+		return env
+	}
+	if env := strings.TrimSpace(os.Getenv("RKNN_DETECTION_MODEL")); env != "" {
+		return env
+	}
+	if def := strings.TrimSpace(LoadConfig().DefaultRKNNYOLOModel); def != "" {
+		return def
+	}
+	return DefaultConfig.DefaultRKNNYOLOModel
 }
 
 func GetCacheFile() string {

@@ -48,6 +48,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		statusBarHeight := 1
 		textAreaHeight := 3
 
+		m.termWidth = msg.Width
+		m.termHeight = msg.Height
 		m.viewport.SetWidth(msg.Width)
 		m.viewport.SetHeight(msg.Height - headerHeight - statusBarHeight - textAreaHeight)
 		m.viewport.Style = m.viewport.Style.Width(msg.Width)
@@ -58,8 +60,45 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, renderMarkdownCmd(m.chatHistory, msg.Width)
 
 	case tea.KeyMsg:
-		input := strings.TrimSpace(m.textarea.Value())
+		matches := m.getPopupMatches()
 		keyStr := msg.String()
+		if len(matches) > 0 {
+			switch keyStr {
+			case "up":
+				m.popupIndex--
+				if m.popupIndex < 0 {
+					m.popupIndex = len(matches) - 1
+				}
+				return m, nil
+			case "down":
+				m.popupIndex++
+				if m.popupIndex >= len(matches) {
+					m.popupIndex = 0
+				}
+				return m, nil
+			case "tab":
+				if m.popupIndex >= 0 && m.popupIndex < len(matches) {
+					selected := matches[m.popupIndex]
+					val := strings.TrimSpace(m.textarea.Value())
+					lowerVal := strings.ToLower(val)
+					if strings.HasPrefix(lowerVal, "/model") {
+						m.textarea.SetValue("/model " + selected)
+					} else if strings.HasPrefix(lowerVal, "/imagegenmodel") {
+						m.textarea.SetValue("/imagegenmodel " + selected)
+					} else if strings.HasPrefix(lowerVal, "/visionmodel") {
+						m.textarea.SetValue("/visionmodel " + selected)
+					} else {
+						m.textarea.SetValue(selected + " ")
+					}
+					m.textarea.CursorEnd()
+					m.popupIndex = 0
+					return m, nil
+				}
+			}
+		}
+
+		input := strings.TrimSpace(m.textarea.Value())
+		keyStr = msg.String()
 		isQuit := keyStr == "ctrl+c" ||
 			(keyStr == "enter" && input != "" && strings.Fields(input)[0] == "/quit")
 		if isQuit {
