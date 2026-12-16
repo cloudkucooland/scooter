@@ -1,19 +1,21 @@
 # scooter
 
-`scooter` is a local-first AI agent designed for the Rockchip RK3588 platform (tested on the 32GB FriendlyElec CM3588), leveraging hardware NPU acceleration via `librkllmrt.so` (LLMs) and `librknnrt.so` (image generation / vision models). Built in Go, it features an interactive terminal user interface (TUI) powered by Bubble Tea and provides modular toolsets for software development, local image generation, image description, knowledge embedding, and workflow automation.
+`scooter` is a local-first AI agent designed for the Rockchip RK3588 platform (tested on the 32GB FriendlyElec CM3588), leveraging hardware NPU acceleration via `librkllmrt.so` (LLMs) and `librknnrt.so` (image generation, object detection, pose estimation, and vision models). Built in Go, it features an interactive terminal user interface (TUI) powered by Bubble Tea and provides modular toolsets for software development, local image generation, image description, pose guidance, knowledge embedding, and workflow automation.
 
 ## Features
 
 - **RK3588 NPU Acceleration:** Direct execution of local `.rkllm` language models and `.rknn` diffusion/vision models using `ebitengine/purego` with thread-safe NPU core scheduling and mutex synchronization.
-- **Local Image Generation (`image`):** Generate images locally on the NPU from text prompts using CLIP tokenization and UNet/VAE pipelines via the `generate_image` tool, `/imagine` TUI command, or `--imagine` / `--image` CLI flags. Supports output path, denoising steps, seed, guidance, and negative prompts.
-- **Local Image Description (`vision`):** Describe and analyze images locally using RKNN vision models (such as `resnet50-v2`) via the `describe_image` tool.
-- **Knowledge Embedding & Retrieval:** Semantic knowledge base powered by BGE-M3 embedding models (`pkg/knowledge`), supporting ingestion via the `/ingest` TUI command or `--ingest` CLI flag.
+- **Local Image Generation & Img2Img (`imagine`):** Generate images locally on the NPU from text prompts using CLIP tokenization and UNet/VAE pipelines via the `generate_image` tool, `/imagine` TUI command, or `scooter imagine` subcommand. Supports output path, denoising steps, seed, guidance, negative prompts, and **Image-to-Image (img2img)** with adjustable denoising strength (`--img2img`, `--strength`).
+- **Object Detection & Segmentation (`detect`):** Detect objects and bounding boxes using YOLOv8 models (`scooter detect`).
+- **Pose Estimation & Keypoints (`pose`):** Detect human poses and 17 COCO keypoints using YOLOv8-pose (`scooter pose`).
+- **Local Image Description (`describe`):** Describe and analyze images locally using RKNN vision models (such as `resnet50-v2`) via the `describe_image` tool or `scooter describe`.
+- **Knowledge Embedding & Retrieval (`knowledge` / `ingest`):** Semantic knowledge base powered by BGE-M3 embedding models (`pkg/knowledge`), supporting ingestion and retrieval via CLI subcommands or TUI commands.
 - **Procedural Multi-Turn Tasks (PNS):** Autonomous multi-step execution using procedural-next-step internal prompts set by the model. Stuck tasks can be cleared at any time using the `/cleartasks` TUI command.
 - **Interactive TUI:** Built with Charm Bracelet (`bubbletea`, `bubbles`, `lipgloss`) for a rich terminal experience with slash commands (`/toolset`, `/imagine`, `/ingest`, `/cleartasks`, etc.).
 - **Modular Toolsets:**
   - **Development (`dev`):** Workspace tools for reading/writing files, searching (`grep`), running shell commands, and managing codebases.
   - **Web (`web`):** URL fetching and web content retrieval tool (`web_fetch`).
-  - **Image (`image` / `imagine`):** Local NPU image generation and description.
+  - **Image (`image` / `imagine`):** Local NPU image generation, description, and pose/detection guidance.
   - **Research (`research`):** Research-oriented toolsets.
   - **All (`all`):** Combines development, web, and image toolsets.
 - **Context Management & Auto-Compaction:** Intelligent context window handling with automatic history summarization and JSONL session caching per workspace.
@@ -26,7 +28,7 @@
   - Go 1.26+
   - RKLLM runtime library (`librkllmrt.so`)
   - RKNN runtime library (`librknnrt.so`)
-  - RKLLM model files & RKNN model directories (e.g., LCM-SSD-1B diffusion model and ResNet50-v2 vision model).
+  - RKLLM model files & RKNN model directories (e.g., LCM-SSD-1B diffusion model, YOLOv8 pose model, and ResNet50-v2 vision model).
 
 ## Installation & Building
 
@@ -35,6 +37,44 @@ git clone https://codeberg.org/indievisible/scooter.git
 cd scooter
 go build -o scooter .
 ```
+
+## CLI Usage & Subcommands
+
+Scooter uses clean subcommands powered by `urfave/cli/v3`:
+
+- **Interactive TUI:**
+  ```bash
+  scooter
+  ```
+- **Non-interactive Prompt:**
+  ```bash
+  scooter --prompt "explain this codebase"
+  ```
+- **Image Generation (Imagine / Img2Img):**
+  ```bash
+  scooter imagine "a red scooter parked on a cobblestone street at sunset" --steps 8 --guidance 1.5 --output scooter.png
+  scooter imagine "transform into cybernetic art" --img2img input.png --strength 0.75 --output out.png
+  ```
+- **Image Description:**
+  ```bash
+  scooter describe input.jpg
+  ```
+- **Object Detection (YOLOv8):**
+  ```bash
+  scooter detect input.jpg --conf 0.3 --iou 0.45 --draw-detect --output input_detect.png
+  ```
+- **Pose Estimation (YOLOv8-pose):**
+  ```bash
+  scooter pose input.jpg --draw-pose --output input_pose.png
+  ```
+- **Knowledge Ingestion:**
+  ```bash
+  scooter ingest ./docs --collection main
+  ```
+- **Knowledge Search:**
+  ```bash
+  scooter knowledge "how does the scheduler work"
+  ```
 
 ## Configuration & Environment Variables
 
