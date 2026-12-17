@@ -241,6 +241,8 @@ func (p *Pipeline) openSubmodel(sub string) (*RKNNContext, error) {
 		} else {
 			path = filepath.Join(p.ModelDir, "vae_decoder", "model.rknn")
 		}
+	case "vae_encoder":
+		path = filepath.Join(p.ModelDir, "vae_encoder", "model.rknn")
 	default:
 		path = filepath.Join(p.ModelDir, sub, "model.rknn")
 	}

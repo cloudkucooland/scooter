@@ -51,6 +51,12 @@ const (
 	RKNN_TENSOR_UNDEFINED uint32 = 3
 )
 
+const (
+	RKNN_TENSOR_QNT_NONE              uint32 = 0
+	RKNN_TENSOR_QNT_DFP               uint32 = 1
+	RKNN_TENSOR_QNT_AFFINE_ASYMMETRIC uint32 = 2
+)
+
 type InputOutputNum struct {
 	NInput  uint32
 	NOutput uint32
@@ -162,8 +168,8 @@ func LoadLibrary() error {
 }
 
 var (
-	rknnMemSyncSym    uintptr
-	rknnMemSyncFn     func(ctx Context, mem *TensorMem, mode uint32) int32
+	rknnMemSyncSym        uintptr
+	rknnMemSyncFn         func(ctx Context, mem *TensorMem, mode uint32) int32
 	rknnSetInputShapesSym uintptr
 	rknnSetInputShapesFn  func(ctx Context, nInputs uint32, attrs *TensorAttr) int32
 	rknnSetInputShapesMu  sync.Mutex

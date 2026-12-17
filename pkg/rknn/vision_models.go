@@ -49,7 +49,7 @@ func ListRKNNVisionModels() []string {
 	// 2. Known standard paths
 	if homeDir, err := os.UserHomeDir(); err == nil {
 		knownDemos := []string{
-			filepath.Join(homeDir, "rknn-models", "yolov5s-640-640.rknn"),
+			filepath.Join(homeDir, "rknn-models", "YOLOv8s-seg", "yolov8s-seg-640x640-w8a8-1", "yolov8-seg.rknn"),
 		}
 		for _, kd := range knownDemos {
 			addModel(kd)

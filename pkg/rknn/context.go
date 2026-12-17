@@ -3,6 +3,7 @@ package rknn
 import (
 	"path/filepath"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"codeberg.org/indievisible/scooter/pkg/npu"
@@ -10,7 +11,9 @@ import (
 )
 
 type RKNNContext struct {
-	handle Context
+	handle        Context
+	cachedBuffers *ioBuffers
+	bufferMu      sync.Mutex
 }
 
 func (c *RKNNContext) Init(modelPath string) error {
@@ -189,6 +192,13 @@ func (c *RKNNContext) DestroyMem(mem *TensorMem) error {
 	if c.handle == 0 {
 		return ErrContextNotInitialized
 	}
+	return c.destroyMemUnlocked(mem)
+}
+
+func (c *RKNNContext) destroyMemUnlocked(mem *TensorMem) error {
+	if mem == nil || c.handle == 0 {
+		return nil
+	}
 	if ret := rknnDestroyMem(c.handle, mem); ret != 0 {
 		return wrapRKNNError("rknn_destroy_mem", ret)
 	}
@@ -216,7 +226,9 @@ func (c *RKNNContext) MemSync(mem *TensorMem, mode uint32) error {
 	if rknnMemSyncFn == nil {
 		purego.RegisterFunc(&rknnMemSyncFn, rknnMemSyncSym)
 	}
-	_ = rknnMemSyncFn(c.handle, mem, mode)
+	if ret := rknnMemSyncFn(c.handle, mem, mode); ret != 0 {
+		return wrapRKNNErrorWithMsg("rknn_mem_sync", ret, "mode %d", mode)
+	}
 	return nil
 }
 
@@ -261,6 +273,12 @@ func unixString(b []byte) string {
 }
 
 func (c *RKNNContext) Close() error {
+	c.bufferMu.Lock()
+	defer c.bufferMu.Unlock()
+	if c.cachedBuffers != nil {
+		c.cachedBuffers.destroy()
+		c.cachedBuffers = nil
+	}
 	npu.Lock()
 	defer npu.Unlock()
 	if c.handle == 0 {

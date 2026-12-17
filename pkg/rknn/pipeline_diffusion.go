@@ -73,6 +73,11 @@ func validateLatentSize(values []float32, height, width int) error {
 }
 
 func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
+	latents, latentH, latentW := p.initLatents(seed)
+	return p.runDiffusionSD15WithLatents(ctx, condEmbeds, uncondEmbeds, latents, latentH, latentW, progressFn)
+}
+
+func (p *Pipeline) runDiffusionSD15WithLatents(ctx context.Context, condEmbeds, uncondEmbeds []float32, latents []float32, latentH, latentW int, progressFn func(step, total int)) ([]float32, error) {
 	unet, err := p.openSubmodel("unet")
 	if err != nil {
 		return nil, err
@@ -83,7 +88,7 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 		}
 	}()
 
-	bufs, err := allocIOBuffers(unet, nil)
+	bufs, err := allocIOBuffersContext(ctx, unet, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +110,7 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 	}
 
 	if !p.UseCFG && len(bufs.inputsAttr) == 4 {
-		latents, err := p.runDiffusionSD15LCMWithBufs(ctx, bufs, condEmbeds, seed, progressFn)
+		latents, err := p.runDiffusionSD15LCMWithBufsAndLatents(ctx, bufs, condEmbeds, latents, latentH, latentW, progressFn)
 		releaseUNet()
 		return latents, err
 	}
@@ -116,7 +121,6 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 		return nil, fmt.Errorf("SD 1.5 UNet has no inputs")
 	}
 
-	latents, latentH, latentW := p.initLatents(seed)
 	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
 	var scaledIn, nhwcIn, rawOut, uncondOut, condOut, cfgOut []float32
 
@@ -207,7 +211,7 @@ func (p *Pipeline) runDiffusionSD15(ctx context.Context, condEmbeds, uncondEmbed
 	return latents, nil
 }
 
-func (p *Pipeline) runDiffusionSD15LCMWithBufs(ctx context.Context, bufs *ioBuffers, embeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
+func (p *Pipeline) runDiffusionSD15LCMWithBufsAndLatents(ctx context.Context, bufs *ioBuffers, embeds []float32, latents []float32, latentH, latentW int, progressFn func(step, total int)) ([]float32, error) {
 	if len(bufs.inputsAttr) != 4 {
 		return nil, fmt.Errorf("SD 1.5 LCM UNet has %d inputs, expected 4", len(bufs.inputsAttr))
 	}
@@ -215,7 +219,6 @@ func (p *Pipeline) runDiffusionSD15LCMWithBufs(ctx context.Context, bufs *ioBuff
 		return nil, fmt.Errorf("SD 1.5 LCM UNet has no outputs")
 	}
 
-	latents, latentH, latentW := p.initLatents(seed)
 	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
 	timestepCond := getGuidanceScaleEmbedding(guidanceScale)
 
@@ -503,6 +506,11 @@ func applyClassifierFreeGuidanceInto(dst, uncond, cond []float32, guidanceScale 
 }
 
 func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmbeds, uncondPromptEmbeds, uncondPooledEmbeds []float32, seed int64, progressFn func(step, total int)) ([]float32, error) {
+	latents, latentH, latentW := p.initLatents(seed)
+	return p.runDiffusionSDXLWithLatents(ctx, promptEmbeds, pooledEmbeds, uncondPromptEmbeds, uncondPooledEmbeds, latents, latentH, latentW, progressFn)
+}
+
+func (p *Pipeline) runDiffusionSDXLWithLatents(ctx context.Context, promptEmbeds, pooledEmbeds, uncondPromptEmbeds, uncondPooledEmbeds []float32, latents []float32, latentH, latentW int, progressFn func(step, total int)) ([]float32, error) {
 	unet, err := p.openSubmodel("unet")
 	if err != nil {
 		return nil, err
@@ -524,7 +532,6 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 		return nil, fmt.Errorf("SDXL UNet has no outputs")
 	}
 
-	latents, latentH, latentW := p.initLatents(seed)
 	guidanceScale := p.EffectiveGuidance(p.GuidanceScale)
 	useCFG := p.UseCFG && len(uncondPromptEmbeds) > 0 && len(uncondPooledEmbeds) > 0 && guidanceScale != 1.0
 	if useCFG {
@@ -558,7 +565,7 @@ func (p *Pipeline) runDiffusionSDXL(ctx context.Context, promptEmbeds, pooledEmb
 		minSizes[binding.timestepCondIdx] = uint64(len(timestepCond))
 	}
 
-	bufs, err := allocIOBuffersFromAttrs(unet, inputsAttr, outputsAttr, minSizes)
+	bufs, err := allocIOBuffersFromAttrsContext(ctx, unet, inputsAttr, outputsAttr, minSizes)
 	if err != nil {
 		return nil, err
 	}

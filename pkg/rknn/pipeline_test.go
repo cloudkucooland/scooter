@@ -3,17 +3,169 @@ package rknn
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"unsafe"
 )
 
 func testTensorMemory(size int) (*TensorMem, []byte) {
 	buffer := make([]byte, size)
 	return &TensorMem{VirtAddr: unsafe.Pointer(&buffer[0]), Size: uint32(size)}, buffer
+}
+
+func TestRebindCachedIOBuffersRestoresBindingsAfterFailure(t *testing.T) {
+	oldInput := TensorAttr{Index: 0, Type: RKNN_TENSOR_FLOAT32, Size: 4, Scale: 1}
+	oldOutput := TensorAttr{Index: 0, Type: RKNN_TENSOR_FLOAT32, Size: 4, Scale: 2}
+	b := &ioBuffers{
+		inputsAttr:  []TensorAttr{oldInput},
+		outputsAttr: []TensorAttr{oldOutput},
+		inMems:      []*TensorMem{{Size: 4}},
+		outMems:     []*TensorMem{{Size: 4}},
+	}
+	newInput := oldInput
+	newInput.Scale = 3
+	newOutput := oldOutput
+	newOutput.Scale = 4
+	setErr := errors.New("injected bind failure")
+	calls := 0
+	rollbackOK, err := rebindCachedIOBuffers(b, []TensorAttr{newInput}, []TensorAttr{newOutput}, nil, func(_ *TensorMem, attr *TensorAttr) error {
+		calls++
+		if calls == 2 {
+			return setErr
+		}
+		return nil
+	})
+	if rollbackOK != true {
+		t.Fatal("rollbackOK = false, want true")
+	}
+	if !errors.Is(err, setErr) {
+		t.Fatalf("error = %v, want wrapped injected error", err)
+	}
+	if calls != 4 {
+		t.Fatalf("SetIOMem calls = %d, want 4 including both restores", calls)
+	}
+	if b.inputsAttr[0] != oldInput || b.outputsAttr[0] != oldOutput {
+		t.Fatalf("cached attrs changed after failed rebind: inputs=%+v outputs=%+v", b.inputsAttr, b.outputsAttr)
+	}
+}
+
+func TestRebindCachedIOBuffersReportsRollbackFailure(t *testing.T) {
+	b := &ioBuffers{
+		inputsAttr:  []TensorAttr{{Index: 0, Type: RKNN_TENSOR_FLOAT32, Size: 4}},
+		outputsAttr: []TensorAttr{{Index: 0, Type: RKNN_TENSOR_FLOAT32, Size: 4}},
+		inMems:      []*TensorMem{{Size: 4}},
+		outMems:     []*TensorMem{{Size: 4}},
+	}
+	setErr := errors.New("bind failure")
+	rollbackErr := errors.New("restore failure")
+	calls := 0
+	rollbackOK, err := rebindCachedIOBuffers(b, []TensorAttr{{Index: 0, Type: RKNN_TENSOR_FLOAT32, Size: 4, Scale: 1}}, []TensorAttr{{Index: 0, Type: RKNN_TENSOR_FLOAT32, Size: 4, Scale: 1}}, nil, func(_ *TensorMem, _ *TensorAttr) error {
+		calls++
+		switch calls {
+		case 2:
+			return setErr
+		case 3:
+			return rollbackErr
+		default:
+			return nil
+		}
+	})
+	if rollbackOK {
+		t.Fatal("rollbackOK = true, want false")
+	}
+	if !errors.Is(err, setErr) || !errors.Is(err, rollbackErr) {
+		t.Fatalf("error = %v, want both bind and restore errors", err)
+	}
+}
+
+func TestContextBufferLeaseSerializesCallers(t *testing.T) {
+	ctx := &RKNNContext{}
+	releaseFirst, err := acquireContextBufferLease(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acquired := make(chan struct{})
+	continueSecond := make(chan struct{})
+	go func() {
+		releaseSecond, err := acquireContextBufferLease(context.Background(), ctx)
+		if err != nil {
+			return
+		}
+		close(acquired)
+		<-continueSecond
+		releaseSecond()
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("second caller acquired the context buffer lease before release")
+	default:
+	}
+	releaseFirst()
+	<-acquired
+	close(continueSecond)
+}
+
+func TestContextBufferLeaseCanBeCanceledWhileWaiting(t *testing.T) {
+	ctx := &RKNNContext{}
+	releaseFirst, err := acquireContextBufferLease(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseFirst()
+
+	waitCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := acquireContextBufferLease(waitCtx, ctx)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		t.Fatalf("lease acquisition returned before cancellation while lease was held: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	cancel()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("lease acquisition error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("lease acquisition did not return after cancellation")
+	}
+	if ctx.bufferMu.TryLock() {
+		ctx.bufferMu.Unlock()
+		t.Fatal("canceled waiter released the buffer lease held by another caller")
+	}
+}
+
+func TestSyncTensorMemsReturnsSyncErrors(t *testing.T) {
+	wantErr := errors.New("cache sync failed")
+	mems := []*TensorMem{{Size: 4}, nil, {Size: 8}}
+	calls := 0
+	err := syncTensorMems(mems, RKNN_MEM_SYNC_CPU_TO_NPU, func(mem *TensorMem, mode uint32) error {
+		calls++
+		if mode != RKNN_MEM_SYNC_CPU_TO_NPU {
+			t.Errorf("sync mode = %d, want CPU to NPU", mode)
+		}
+		if mem.Size == 4 {
+			return wantErr
+		}
+		return nil
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("syncTensorMems() error = %v, want wrapped sync error", err)
+	}
+	if calls != 1 {
+		t.Fatalf("sync calls = %d, want stop at first failure", calls)
+	}
 }
 
 func TestCopyTensorFloat32ToMemRequiresExactSize(t *testing.T) {
@@ -42,6 +194,56 @@ func TestCopyTensorFloat32ToMemRequiresExactSize(t *testing.T) {
 				t.Fatal("copyTensorFloat32ToMem() succeeded with mismatched tensor size")
 			}
 		})
+	}
+}
+
+func TestCopyTensorFloat32ToMemQuantizesAndSaturates(t *testing.T) {
+	tests := []struct {
+		name   string
+		typ    uint32
+		qnt    uint32
+		zp     int32
+		scale  float32
+		fl     int8
+		values []float32
+		want   []int
+	}{
+		{name: "affine int8", typ: RKNN_TENSOR_INT8, qnt: RKNN_TENSOR_QNT_AFFINE_ASYMMETRIC, zp: -3, scale: 0.5, values: []float32{-100, -1, 0, 1, 100}, want: []int{-128, -5, -3, -1, 127}},
+		{name: "affine uint8", typ: RKNN_TENSOR_UINT8, qnt: RKNN_TENSOR_QNT_AFFINE_ASYMMETRIC, zp: 128, scale: 0.5, values: []float32{-100, -1, 0, 1, 100}, want: []int{0, 126, 128, 130, 255}},
+		{name: "dfp int8", typ: RKNN_TENSOR_INT8, qnt: RKNN_TENSOR_QNT_DFP, fl: 2, values: []float32{-100, -1, 0, 1, 100}, want: []int{-128, -4, 0, 4, 127}},
+		{name: "none uint8", typ: RKNN_TENSOR_UINT8, qnt: RKNN_TENSOR_QNT_NONE, values: []float32{-100, 1.4, 1.6, 255, 300}, want: []int{0, 1, 2, 255, 255}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem, _ := testTensorMemory(len(tt.values))
+			attr := TensorAttr{Type: tt.typ, QntType: tt.qnt, Zp: tt.zp, Scale: tt.scale, Fl: tt.fl, NElems: uint32(len(tt.values)), Size: uint32(len(tt.values))}
+			if err := copyTensorFloat32ToMem(mem, attr, tt.values); err != nil {
+				t.Fatalf("copyTensorFloat32ToMem() error = %v", err)
+			}
+			for i, want := range tt.want {
+				var got int
+				if tt.typ == RKNN_TENSOR_INT8 {
+					got = int(unsafe.Slice((*int8)(mem.VirtAddr), len(tt.values))[i])
+				} else {
+					got = int(unsafe.Slice((*byte)(mem.VirtAddr), len(tt.values))[i])
+				}
+				if got != want {
+					t.Errorf("quantized[%d] = %d, want %d", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCopyTensorFloat32ToMemRejectsInvalidQuantization(t *testing.T) {
+	mem, _ := testTensorMemory(1)
+	attr := TensorAttr{Type: RKNN_TENSOR_INT8, QntType: RKNN_TENSOR_QNT_AFFINE_ASYMMETRIC, Scale: 0, Size: 1, NElems: 1}
+	if err := copyTensorFloat32ToMem(mem, attr, []float32{1}); err == nil {
+		t.Fatal("expected invalid affine scale error")
+	}
+	attr.Scale = 1
+	if err := copyTensorFloat32ToMem(mem, attr, []float32{float32(math.NaN())}); err == nil {
+		t.Fatal("expected NaN input error")
 	}
 }
 
