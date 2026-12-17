@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -1014,17 +1013,8 @@ func waitForStream(ch chan StreamMessage) tea.Cmd {
 }
 
 func removePromptCacheFiles() {
-	cacheDir, err := getCacheFile()
-	if err != nil {
-		return
-	}
-	dir := filepath.Dir(cacheDir)
-	matches, err := filepath.Glob(filepath.Join(dir, "*.rkllm_cache"))
-	if err != nil {
-		return
-	}
-	for _, m := range matches {
-		_ = os.Remove(m)
+	if err := rkllm.ClearPromptCacheFiles(); err != nil {
+		logDebug("prompt cache removal failed: %v", err)
 	}
 }
 

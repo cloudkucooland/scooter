@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"codeberg.org/indievisible/scooter/pkg/config"
 	"codeberg.org/indievisible/scooter/pkg/knowledge"
+	"codeberg.org/indievisible/scooter/pkg/rest"
 	"codeberg.org/indievisible/scooter/pkg/rkllm"
 	"github.com/urfave/cli/v3"
 )
@@ -284,6 +285,31 @@ func main() {
 			},
 		},
 		Commands: []*cli.Command{
+			{
+				Name:  "serve",
+				Usage: "Start the OpenAI-compatible REST API server",
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "host",
+						Aliases: []string{"H"},
+						Value:   "0.0.0.0",
+						Usage:   "Host address to bind",
+					},
+					&cli.IntFlag{
+						Name:    "port",
+						Aliases: []string{"p"},
+						Value:   8080,
+						Usage:   "Port to listen on",
+					},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					host := cmd.String("host")
+					port := cmd.Int("port")
+					addr := fmt.Sprintf("%s:%d", host, port)
+					server := rest.NewServer(addr)
+					return server.Start(ctx)
+				},
+			},
 			{
 				Name:    "imagine",
 				Aliases: []string{"image", "g"},

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf8"
 	"unsafe"
 
 	"codeberg.org/indievisible/scooter/pkg/config"
@@ -280,6 +281,7 @@ type rkllmSession struct {
 	activeCtx     context.Context
 	lastStderr    string
 	justLoaded    bool
+	activeRun     bool
 }
 
 var globalSession rkllmSession
@@ -302,6 +304,9 @@ func getRKLLMCallback() RKLLMCallback {
 
 			if reqCtx == nil {
 				reqCtx = context.Background()
+			}
+			if reqCtx.Err() != nil {
+				return 1
 			}
 
 			switch state {
@@ -368,6 +373,46 @@ func AbortRKLLM() {
 
 	if isInit && abortFn != nil && handle != nil {
 		abortFn(handle)
+	}
+}
+
+func sendStreamMessage(ctx context.Context, channel chan<- StreamMessage, msg StreamMessage) bool {
+	if channel == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case channel <- msg:
+		return true
+	}
+}
+
+func trySendStreamMessage(channel chan<- StreamMessage, msg StreamMessage) bool {
+	if channel == nil {
+		return false
+	}
+	select {
+	case channel <- msg:
+		return true
+	default:
+		return false
+	}
+}
+
+func abortOnCancellation(ctx context.Context, done <-chan struct{}, handle LLMHandle, abortFn func(LLMHandle) int32) {
+	select {
+	case <-ctx.Done():
+		globalSession.mu.Lock()
+		active := globalSession.activeRun && globalSession.handle == handle
+		globalSession.mu.Unlock()
+		if active && abortFn != nil && handle != nil {
+			abortFn(handle)
+		}
+	case <-done:
 	}
 }
 
@@ -546,16 +591,66 @@ func getPromptCacheFileForSystemPrompt(modelPath string, contextLen int, systemP
 	return base + "_" + suffix + ext
 }
 
+// ClearPromptCacheFiles removes prompt cache files from the configured cache
+// location. A custom RKLLM cache path is treated as the base filename used by
+// getPromptCacheFileForSystemPrompt, so only matching files are removed there.
+func ClearPromptCacheFiles() error {
+	basePath := getPromptCacheFile("", 0)
+	dir := filepath.Dir(basePath)
+	baseName := filepath.Base(basePath)
+	customPath := config.GetRKLLMCachePath() != ""
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	ext := filepath.Ext(baseName)
+	baseName = strings.TrimSuffix(baseName, ext)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() {
+			continue
+		}
+		matches := strings.HasSuffix(name, ".rkllm_cache")
+		if customPath {
+			matches = strings.HasPrefix(name, baseName+"_") && strings.HasSuffix(name, ext)
+		}
+		if !matches {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 func StreamRKLLM(ctx context.Context, modelName string, history []Message, channel chan<- StreamMessage) {
-	npu.Lock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if channel == nil {
+		return
+	}
+	if err := npu.LockContext(ctx); err != nil {
+		sendStreamMessage(ctx, channel, StreamMessage{Err: err, Done: true})
+		return
+	}
 	defer npu.Unlock()
 
 	globalSession.inferMu.Lock()
 	defer globalSession.inferMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		sendStreamMessage(ctx, channel, StreamMessage{Err: err, Done: true})
+		return
+	}
 
 	contextLen := GetActiveContextLimit()
 	if err := ensureSession(modelName, contextLen); err != nil {
-		channel <- StreamMessage{Err: err, Done: true}
+		sendStreamMessage(ctx, channel, StreamMessage{Err: err, Done: true})
 		return
 	}
 
@@ -570,7 +665,9 @@ func StreamRKLLM(ctx context.Context, modelName string, history []Message, chann
 	globalSession.activeBuilder = nil
 	globalSession.activeParser = rkParser
 	globalSession.activeCtx = ctx
+	globalSession.activeRun = false
 	runFn := globalSession.rkllmRun
+	abortFn := globalSession.rkllmAbort
 	loadPromptCacheFn := globalSession.rkllmLoadPromptCache
 	handle := globalSession.handle
 	globalSession.mu.Unlock()
@@ -580,19 +677,21 @@ func StreamRKLLM(ctx context.Context, modelName string, history []Message, chann
 		globalSession.activeChan = nil
 		globalSession.activeParser = nil
 		globalSession.activeCtx = nil
+		globalSession.activeRun = false
 		globalSession.mu.Unlock()
 	}()
 
 	if justLoaded && lastStderr != "" {
-		select {
-		case <-ctx.Done():
-			channel <- StreamMessage{Err: ctx.Err(), Done: true}
-			return
-		case channel <- StreamMessage{
+		if !sendStreamMessage(ctx, channel, StreamMessage{
 			Content: fmt.Sprintf("[Runtime Stderr Logs during initialization]:\n%s\n\n", lastStderr),
 			Done:    false,
-		}:
+		}) {
+			return
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		trySendStreamMessage(channel, StreamMessage{Err: err, Done: true})
+		return
 	}
 
 	runtime.LockOSThread()
@@ -671,7 +770,32 @@ func StreamRKLLM(ctx context.Context, modelName string, history []Message, chann
 			defer runtime.KeepAlive(cachePathSlice)
 
 			if ret := loadPromptCacheFn(handle, cachePathPtr); ret != 0 {
-				fmt.Fprintf(os.Stderr, "Warning: rkllm_load_prompt_cache failed: %d\n", ret)
+				fmt.Fprintf(os.Stderr, "Warning: rkllm_load_prompt_cache failed: %d; removing and rebuilding cache\n", ret)
+				if removeErr := os.Remove(cacheFile); removeErr != nil && !os.IsNotExist(removeErr) {
+					fmt.Fprintf(os.Stderr, "Warning: remove rejected prompt cache: %v\n", removeErr)
+				} else {
+					globalSession.mu.Lock()
+					previousChan, previousParser, previousCtx := globalSession.activeChan, globalSession.activeParser, globalSession.activeCtx
+					globalSession.activeChan, globalSession.activeParser, globalSession.activeCtx = nil, nil, nil
+					globalSession.mu.Unlock()
+					cacheErr := createSystemPromptCache(runFn, handle, cacheFile, systemPrompt)
+					globalSession.mu.Lock()
+					globalSession.activeChan, globalSession.activeParser, globalSession.activeCtx = previousChan, previousParser, previousCtx
+					globalSession.mu.Unlock()
+					if cacheErr != nil {
+						fmt.Fprintf(os.Stderr, "Warning: rebuild prompt cache: %v\n", cacheErr)
+					} else if _, statErr := os.Stat(cacheFile); statErr == nil {
+						if retryRet := loadPromptCacheFn(handle, cachePathPtr); retryRet != 0 {
+							fmt.Fprintf(os.Stderr, "Warning: rebuilt prompt cache load failed: %d\n", retryRet)
+							_ = os.Remove(cacheFile)
+						} else {
+							cacheParam.SavePromptCache = 0
+							cacheParam.CachePath = cachePathPtr
+							inferParams.PromptCacheParams = &cacheParam
+							cacheLoaded = true
+						}
+					}
+				}
 			} else {
 				// Explicitly set 0 for read-only generation mode when using an existing cache file
 				cacheParam.SavePromptCache = 0
@@ -686,27 +810,8 @@ func StreamRKLLM(ctx context.Context, modelName string, history []Message, chann
 		inferParams.PromptCacheParams = nil
 	}
 
-	/* librkllmrt.so prompt caching does NOT work by loading a static file into memory and letting you append arbitrary context on the fly without system wrappers.
-	In librkllmrt, rkllm_load_prompt_cache expects the incoming prompt in rkllm_run to contain the exact prefix matching the cached tokens, or the transformer position embeddings ($pos_0, pos_1, ...$  ) alignment breaks!
-	*/
-	/* var conversationPrompt string
-	if cacheLoaded {
-		conversationPrompt = prompt.String()
-	} else {
-		conversationPrompt = systemPrompt + prompt.String()
-	} */
-	// Always include systemPrompt in the text so positional embeddings align with the cache,
-	conversationPrompt := systemPrompt + prompt.String()
-
-	// XXX testing
-	maxChars := contextLen * 3 // Rough byte-budget fallback (approx 3-4 chars per token)
-	if len(conversationPrompt) > maxChars {
-		// Truncate from the middle/older conversation turns to protect system prompt & latest turn
-		conversationPrompt = systemPrompt + "[...older context truncated to fit context limit...]\n\n" + prompt.String()
-		if len(conversationPrompt) > maxChars {
-			conversationPrompt = conversationPrompt[len(conversationPrompt)-maxChars:]
-		}
-	}
+	// Keep the full system prefix for cache alignment while trimming old turns.
+	conversationPrompt := truncateConversationPrompt(systemPrompt, prompt.String(), contextLen)
 
 	promptPtr, promptSlice := stringToBytePtr(conversationPrompt)
 	defer runtime.KeepAlive(promptSlice)
@@ -717,12 +822,90 @@ func StreamRKLLM(ctx context.Context, modelName string, history []Message, chann
 		PromptInput:    promptPtr,
 	}
 
-	if ret := runFn(handle, &input, &inferParams, nil); ret != 0 {
-		select {
-		case <-ctx.Done():
-		case channel <- StreamMessage{Err: fmt.Errorf("rkllm_run failed: %d", ret), Done: true}:
-		}
+	done := make(chan struct{})
+	globalSession.mu.Lock()
+	globalSession.activeRun = true
+	globalSession.mu.Unlock()
+	cancelWatchDone := make(chan struct{})
+	go func() {
+		defer close(cancelWatchDone)
+		abortOnCancellation(ctx, done, handle, abortFn)
+	}()
+	ret := runFn(handle, &input, &inferParams, nil)
+	close(done)
+	<-cancelWatchDone
+	globalSession.mu.Lock()
+	globalSession.activeRun = false
+	globalSession.mu.Unlock()
+	if ret != 0 && ctx.Err() == nil {
+		sendStreamMessage(ctx, channel, StreamMessage{Err: fmt.Errorf("rkllm_run failed: %d", ret), Done: true})
+	} else if err := ctx.Err(); err != nil {
+		trySendStreamMessage(channel, StreamMessage{Err: err, Done: true})
 	}
+}
+
+// truncateConversationPrompt enforces a conservative byte budget while keeping
+// the system prompt and newest conversation content intact. The input format
+// contains one message per line, so old complete lines are discarded first.
+// If the system prompt and newest line alone exceed the budget, their contents
+// are shortened at UTF-8 boundaries rather than slicing arbitrary bytes.
+func truncateConversationPrompt(systemPrompt, conversation string, contextLen int) string {
+	if contextLen <= 0 {
+		contextLen = GetActiveContextLimit()
+	}
+	if contextLen <= 0 {
+		contextLen = 4096
+	}
+	maxBytes := contextLen * 3
+	if maxBytes < 1 {
+		maxBytes = 1
+	}
+	if len(systemPrompt)+len(conversation) <= maxBytes {
+		return systemPrompt + conversation
+	}
+
+	marker := "[...older context truncated to fit context limit...]\n\n"
+	lines := strings.SplitAfter(conversation, "\n")
+	for len(lines) > 1 && len(systemPrompt)+len(marker)+len(strings.Join(lines, "")) > maxBytes {
+		lines = lines[1:]
+	}
+	newest := strings.Join(lines, "")
+	if len(systemPrompt)+len(marker)+len(newest) <= maxBytes {
+		return systemPrompt + marker + newest
+	}
+
+	// Preserve both system guidance and the tail of the latest turn where
+	// possible. Reserve room for the marker, then split the remaining budget.
+	if len(marker) >= maxBytes {
+		marker = ""
+	}
+	available := maxBytes - len(marker)
+	systemBudget := len(systemPrompt)
+	if systemBudget > available/2 {
+		systemBudget = available / 2
+	}
+	conversationBudget := available - systemBudget
+	trimUTF8 := func(s string, n int, fromEnd bool) string {
+		if n <= 0 {
+			return ""
+		}
+		if len(s) <= n {
+			return s
+		}
+		if fromEnd {
+			i := len(s) - n
+			for i < len(s) && !utf8.RuneStart(s[i]) {
+				i++
+			}
+			return s[i:]
+		}
+		i := n
+		for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
+			i--
+		}
+		return s[:i]
+	}
+	return trimUTF8(systemPrompt, systemBudget, false) + marker + trimUTF8(newest, conversationBudget, true)
 }
 
 func RunRKLLMSummary(modelName string, messages []Message) (string, error) {
@@ -887,8 +1070,7 @@ func createSystemPromptCache(
 	if ret != 0 {
 		return fmt.Errorf("rkllm pre-caching failed with code %d", ret)
 	}
-
-	return nil
+	return fmt.Errorf("rkllm pre-caching completed without creating cache file")
 }
 
 func toolCallSummaryText(call ToolCall) string {
