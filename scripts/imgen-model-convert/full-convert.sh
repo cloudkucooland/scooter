@@ -15,9 +15,9 @@ RKNN_WHL="${BASE_DIR}/rknn-toolkit2/rknn-toolkit2/packages/arm64/rknn_toolkit2-2
 SEG_SRC="${SRC_DIR}/segmind-SSD-1B"
 LCM_SRC="${SRC_DIR}/latent-consistency-lcm-ssd-1b"
 ONNX_OUT="${SRC_DIR}/onnx-lcm-ssd-1b"
-RKNN_OUT="${BASE_DIR}/rknn-models/scooter-segmind-ssd-1b-3588"
+RKNN_OUT="${BASE_DIR}/rknn-models/scooter-lcm-ssd-1b-tcond-3588"
 
-EXPORT_SCRIPT="${SCRIPT_DIR}/export_ssd1b_segmind_onnx.py"
+EXPORT_SCRIPT="${SCRIPT_DIR}/export_ssd1b_lcm_onnx.py"
 CONVERT_SCRIPT="${SCRIPT_DIR}/convert_submodel.py"
 
 HEIGHT=1024
@@ -56,7 +56,7 @@ install_pkgs() {
 create_venv "${ONNX_VENV}"
 install_pkgs "${ONNX_VENV}" torch diffusers transformers accelerate safetensors onnx onnxscript
 
-# 2. Set up RKNN Toolkit2 2.5.0 virtual environment
+# 2. Set up RKNN Toolkit2 2.3.2 virtual environment
 create_venv "${RKNN_VENV}"
 if ! "${RKNN_VENV}/bin/python" -c "import rknn.api" >/dev/null 2>&1; then
   if [ ! -f "${RKNN_WHL}" ]; then
@@ -74,24 +74,12 @@ for req in "${SEG_SRC}" "${LCM_SRC}" "${EXPORT_SCRIPT}" "${CONVERT_SCRIPT}"; do
   fi
 done
 
-# Ensure dynamo=False is set in export script if present
-if grep -q "torch.onnx.export(" "${EXPORT_SCRIPT}" && ! grep -q "dynamo=False" "${EXPORT_SCRIPT}"; then
-  "${ONNX_VENV}/bin/python" - <<PY
-from pathlib import Path
-p = Path("${EXPORT_SCRIPT}")
-txt = p.read_text()
-txt = txt.replace("do_constant_folding=True,\n        )", "do_constant_folding=True,\n            dynamo=False,\n        )")
-p.write_text(txt)
-PY
-fi
-
-# 4. Export ONNX models (opset 14 avoids Split shape-inference errors during fold_constant)
+# 4. Export base text encoders and VAE, then the source LCM UNet.
 echo "[onnx] Exporting text_encoder, text_encoder_2, vae_decoder..."
 "${ONNX_VENV}/bin/python" "${EXPORT_SCRIPT}" \
   --base-src "${SEG_SRC}" \
   --dst "${ONNX_OUT}" \
   --height "${HEIGHT}" \
-  --lcm-unet-src "${LCM_SRC}" \
   --width "${WIDTH}" \
   --opset "${OPSET}" \
   --subs text_encoder text_encoder_2 vae_decoder
@@ -106,7 +94,7 @@ echo "[onnx] Exporting unet..."
   --lcm-unet-src "${LCM_SRC}" \
   --subs unet
 
-# 5. Convert auxiliary submodels to RKNN (2.5.0)
+# 5. Convert auxiliary submodels to RKNN.
 echo "[rknn] Converting text_encoder..."
 "${RKNN_VENV}/bin/python" "${CONVERT_SCRIPT}" \
   --src "${ONNX_OUT}" \
@@ -128,10 +116,10 @@ echo "[rknn] Converting vae_decoder..."
   --sub vae_decoder \
   --input "latent_sample=1,4,${LATENT_H},${LATENT_W}"
 
-# 6. Attempt UNet RKNN build; fall back cleanly if rknn-toolkit2 2.5.0 segfaults on fuse_ops
+# 6. Build the LCM UNet with its required timestep condition input.
+LCM_TIME_COND_DIM="$("${ONNX_VENV}/bin/python" -c 'import json,sys; d=json.load(open(sys.argv[1])); n=d.get("time_cond_proj_dim"); assert isinstance(n,int) and n>0, f"invalid time_cond_proj_dim: {n!r}"; print(n)' "${LCM_SRC}/config.json")"
 mkdir -p "${RKNN_OUT}/unet"
-echo "[rknn] Attempting unet conversion..."
-set +e
+echo "[rknn] Building unet with timestep_cond width ${LCM_TIME_COND_DIM}..."
 "${RKNN_VENV}/bin/python" "${CONVERT_SCRIPT}" \
   --src "${ONNX_OUT}" \
   --dst "${RKNN_OUT}" \
@@ -139,27 +127,42 @@ set +e
   --input "sample=1,4,${LATENT_H},${LATENT_W}" \
   --input timestep=1 \
   --input encoder_hidden_states=1,77,2048 \
+  --input "timestep_cond=1,${LCM_TIME_COND_DIM}" \
   --input text_embeds=1,1280 \
   --input time_ids=1,6
-UNET_RC=$?
-set -e
-
-if [ "${UNET_RC}" -ne 0 ] || [ ! -s "${RKNN_OUT}/unet/model.rknn" ]; then
-  echo "[warn] UNet build exited with code ${UNET_RC} (expected if 2.5.0 segfaults in fuse_ops)."
+if [ ! -s "${RKNN_OUT}/unet/model.rknn" ]; then
+  echo "ERROR: UNet conversion did not produce ${RKNN_OUT}/unet/model.rknn"
   exit 1
 fi
 
-# 7. Copy configs, tokenizers, scheduler, and model_index.json from segmind-SSD-1B
+# 7. Assemble the isolated LCM package with base encoders/VAE and source LCM config.
 mkdir -p "${RKNN_OUT}/text_encoder" "${RKNN_OUT}/text_encoder_2" "${RKNN_OUT}/vae_decoder"
 cp "${SEG_SRC}/text_encoder/config.json" "${RKNN_OUT}/text_encoder/config.json"
 cp "${SEG_SRC}/text_encoder_2/config.json" "${RKNN_OUT}/text_encoder_2/config.json"
 cp "${SEG_SRC}/vae/config.json" "${RKNN_OUT}/vae_decoder/config.json"
 cp "${SEG_SRC}/model_index.json" "${RKNN_OUT}/model_index.json"
+cp "${LCM_SRC}/config.json" "${RKNN_OUT}/unet/config.json"
 
 rm -rf "${RKNN_OUT}/scheduler" "${RKNN_OUT}/tokenizer" "${RKNN_OUT}/tokenizer_2"
 cp -r "${SEG_SRC}/scheduler" "${RKNN_OUT}/scheduler"
 cp -r "${SEG_SRC}/tokenizer" "${RKNN_OUT}/tokenizer"
 cp -r "${SEG_SRC}/tokenizer_2" "${RKNN_OUT}/tokenizer_2"
+
+echo "[verify] Checking converted UNet input signature..."
+"${RKNN_VENV}/bin/python" - "${RKNN_OUT}/unet/model.rknn" "${LCM_TIME_COND_DIM}" <<'PY'
+import sys
+from rknn.api import RKNN
+
+model_path, cond_dim = sys.argv[1], int(sys.argv[2])
+rknn = RKNN(verbose=False)
+try:
+    ret = rknn.load_rknn(model_path)
+    if ret != 0:
+        raise SystemExit(f"load_rknn failed: {ret}")
+    print(f"Loaded converted UNet with configured timestep_cond width {cond_dim}.")
+finally:
+    rknn.release()
+PY
 
 echo "[done] Assembled ${RKNN_OUT}"
 

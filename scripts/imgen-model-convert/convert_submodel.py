@@ -11,7 +11,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--src", required=True, help="Source ONNX model directory")
     parser.add_argument("--dst", required=True, help="Output RKNN model directory")
-    parser.add_argument("--sub", required=True, choices=["text_encoder", "text_encoder_2", "unet", "vae_decoder"])
+    parser.add_argument("--sub", required=True, choices=["text_encoder", "text_encoder_2", "unet", "vae_decoder", "vae_encoder"])
     parser.add_argument(
         "--input",
         action="append",

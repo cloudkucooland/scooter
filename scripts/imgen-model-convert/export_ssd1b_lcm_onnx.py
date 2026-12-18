@@ -35,6 +35,7 @@ class UnetWrapper(torch.nn.Module):
         sample: torch.Tensor,
         timestep: torch.Tensor,
         encoder_hidden_states: torch.Tensor,
+        timestep_cond: torch.Tensor,
         text_embeds: torch.Tensor,
         time_ids: torch.Tensor,
     ) -> torch.Tensor:
@@ -46,6 +47,7 @@ class UnetWrapper(torch.nn.Module):
             sample=sample,
             timestep=timestep,
             encoder_hidden_states=encoder_hidden_states,
+            timestep_cond=timestep_cond,
             added_cond_kwargs=added_cond_kwargs,
             return_dict=False,
         )
@@ -61,7 +63,16 @@ class VaeDecoderWrapper(torch.nn.Module):
         return self.vae.decode(latent_sample, return_dict=False)[0]
 
 
-def inspect_onnx(path: Path) -> None:
+class VaeEncoderWrapper(torch.nn.Module):
+    def __init__(self, vae: AutoencoderKL):
+        super().__init__()
+        self.vae = vae
+
+    def forward(self, sample: torch.Tensor) -> torch.Tensor:
+        return self.vae.encode(sample).latent_dist.mean * self.vae.config.scaling_factor
+
+
+def inspect_onnx(path: Path) -> list[tuple[str, list[int | str]]]:
     model = onnx.load(str(path), load_external_data=False)
     inputs = [
         (
@@ -71,6 +82,7 @@ def inspect_onnx(path: Path) -> None:
         for inp in model.graph.input
     ]
     print(f"  Inputs for {path}: {inputs}")
+    return inputs
 
 
 def export_submodel(
@@ -80,7 +92,7 @@ def export_submodel(
     output_names: list[str],
     out_onnx: Path,
     opset: int,
-) -> None:
+) -> list[tuple[str, list[int | str]]]:
     out_onnx.parent.mkdir(parents=True, exist_ok=True)
     module.eval()
     with torch.no_grad():
@@ -94,7 +106,7 @@ def export_submodel(
             do_constant_folding=True,
             dynamo=False,
         )
-    inspect_onnx(out_onnx)
+    return inspect_onnx(out_onnx)
 
 
 def main() -> None:
@@ -123,8 +135,8 @@ def main() -> None:
     parser.add_argument(
         "--subs",
         nargs="+",
-        default=["text_encoder", "text_encoder_2", "unet", "vae_decoder"],
-        choices=["text_encoder", "text_encoder_2", "unet", "vae_decoder"],
+        default=["text_encoder", "text_encoder_2", "unet", "vae_decoder", "vae_encoder"],
+        choices=["text_encoder", "text_encoder_2", "unet", "vae_decoder", "vae_encoder"],
         help="Submodels to export",
     )
     args = parser.parse_args()
@@ -173,12 +185,18 @@ def main() -> None:
 
         # SDXL/SSD-1B cross-attention dim is 2048 (768 from TE1 + 1280 from TE2)
         cross_dim = unet_raw.config.cross_attention_dim
+        timestep_cond_dim = unet_raw.config.time_cond_proj_dim
+        if timestep_cond_dim is None or timestep_cond_dim <= 0:
+            raise ValueError(
+                f"LCM UNet config must declare a positive time_cond_proj_dim; got {timestep_cond_dim!r}"
+            )
         # Pooled projection dim is typically 1280 for SDXL/SSD-1B
         proj_dim = unet_raw.config.projection_class_embeddings_input_dim or 2816
 
         sample = torch.randn((1, 4, latent_h, latent_w), dtype=dtype)
         timestep = torch.tensor([1.0], dtype=dtype)
         encoder_hidden_states = torch.randn((1, 77, cross_dim), dtype=dtype)
+        timestep_cond = torch.randn((1, timestep_cond_dim), dtype=dtype)
         text_embeds = torch.randn((1, 1280), dtype=dtype)
         time_ids = torch.tensor(
             [[float(args.height), float(args.width), 0.0, 0.0, float(args.height), float(args.width)]],
@@ -193,18 +211,31 @@ def main() -> None:
             if pooled_needed > 0:
                 text_embeds = torch.randn((1, pooled_needed), dtype=dtype)
 
-        export_submodel(
+        onnx_inputs = export_submodel(
             unet,
-            (sample, timestep, encoder_hidden_states, text_embeds, time_ids),
-            ["sample", "timestep", "encoder_hidden_states", "text_embeds", "time_ids"],
+            (sample, timestep, encoder_hidden_states, timestep_cond, text_embeds, time_ids),
+            ["sample", "timestep", "encoder_hidden_states", "timestep_cond", "text_embeds", "time_ids"],
             ["out_sample"],
             args.dst / "unet" / "model.onnx",
             args.opset,
         )
+        expected_names = [
+            "sample", "timestep", "encoder_hidden_states", "timestep_cond", "text_embeds", "time_ids"
+        ]
+        if [name for name, _ in onnx_inputs] != expected_names:
+            raise RuntimeError(f"LCM ONNX inputs {onnx_inputs!r} do not match {expected_names!r}")
+        timestep_shape = dict(onnx_inputs)["timestep_cond"]
+        if timestep_shape != [1, timestep_cond_dim]:
+            raise RuntimeError(
+                f"LCM timestep_cond ONNX shape {timestep_shape!r} != [1, {timestep_cond_dim}]"
+            )
+        (args.dst / "unet" / "config.json").write_text(
+            (args.lcm_unet_src / "config.json").read_text()
+        )
         del unet, unet_raw
 
     if "vae_decoder" in args.subs:
-        print("[4/4] Exporting vae_decoder...")
+        print("Exporting vae_decoder...")
         vae_raw = AutoencoderKL.from_pretrained(args.base_src / "vae", torch_dtype=dtype)
         vae_dec = VaeDecoderWrapper(vae_raw)
         latent_in = torch.randn((1, 4, latent_h, latent_w), dtype=dtype)
@@ -216,7 +247,22 @@ def main() -> None:
             args.dst / "vae_decoder" / "model.onnx",
             args.opset,
         )
-        del vae_dec, vae_raw
+
+    if "vae_encoder" in args.subs:
+        print("Exporting vae_encoder...")
+        if 'vae_raw' not in locals():
+            vae_raw = AutoencoderKL.from_pretrained(args.base_src / "vae", torch_dtype=dtype)
+        vae_enc = VaeEncoderWrapper(vae_raw)
+        sample_in = torch.randn((1, 3, args.height, args.width), dtype=dtype)
+        export_submodel(
+            vae_enc,
+            (sample_in,),
+            ["sample"],
+            ["latent_sample"],
+            args.dst / "vae_encoder" / "model.onnx",
+            args.opset,
+        )
+        del vae_raw, vae_enc
 
     print("Done.")
 

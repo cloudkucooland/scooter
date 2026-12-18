@@ -84,14 +84,14 @@ PY
 fi
 
 # 4. Export ONNX models (opset 14 avoids Split shape-inference errors during fold_constant)
-echo "[onnx] Exporting text_encoder, text_encoder_2, vae_decoder..."
+echo "[onnx] Exporting text_encoder, text_encoder_2, vae_encoder, vae_decoder..."
 "${ONNX_VENV}/bin/python" "${EXPORT_SCRIPT}" \
   --base-src "${SEG_SRC}" \
   --dst "${ONNX_OUT}" \
   --height "${HEIGHT}" \
   --width "${WIDTH}" \
   --opset "${OPSET}" \
-  --subs text_encoder text_encoder_2 vae_decoder
+  --subs text_encoder text_encoder_2 vae_decoder vae_encoder
 
 echo "[onnx] Exporting unet..."
 "${ONNX_VENV}/bin/python" "${EXPORT_SCRIPT}" \
@@ -124,6 +124,13 @@ echo "[rknn] Converting vae_decoder..."
   --sub vae_decoder \
   --input "latent_sample=1,4,${LATENT_H},${LATENT_W}"
 
+echo "[rknn] Converting vae_encoder..."
+"${RKNN_VENV}/bin/python" "${CONVERT_SCRIPT}" \
+  --src "${ONNX_OUT}" \
+  --dst "${RKNN_OUT}" \
+  --sub vae_encoder \
+  --input "sample=1,3,${HEIGHT},${WIDTH}"
+
 # 6. Attempt UNet RKNN build; fall back cleanly if rknn-toolkit2 2.5.0 segfaults on fuse_ops
 mkdir -p "${RKNN_OUT}/unet"
 echo "[rknn] Attempting unet conversion..."
@@ -146,10 +153,11 @@ if [ "${UNET_RC}" -ne 0 ] || [ ! -s "${RKNN_OUT}/unet/model.rknn" ]; then
 fi
 
 # 7. Copy configs, tokenizers, scheduler, and model_index.json from segmind-SSD-1B
-mkdir -p "${RKNN_OUT}/text_encoder" "${RKNN_OUT}/text_encoder_2" "${RKNN_OUT}/vae_decoder"
+mkdir -p "${RKNN_OUT}/text_encoder" "${RKNN_OUT}/text_encoder_2" "${RKNN_OUT}/vae_decoder" "${RKNN_OUT}/vae_encoder"
 cp "${SEG_SRC}/text_encoder/config.json" "${RKNN_OUT}/text_encoder/config.json"
 cp "${SEG_SRC}/text_encoder_2/config.json" "${RKNN_OUT}/text_encoder_2/config.json"
 cp "${SEG_SRC}/vae/config.json" "${RKNN_OUT}/vae_decoder/config.json"
+cp "${SEG_SRC}/vae/config.json" "${RKNN_OUT}/vae_encoder/config.json"
 cp "${SEG_SRC}/model_index.json" "${RKNN_OUT}/model_index.json"
 
 rm -rf "${RKNN_OUT}/scheduler" "${RKNN_OUT}/tokenizer" "${RKNN_OUT}/tokenizer_2"

@@ -61,6 +61,15 @@ class VaeDecoderWrapper(torch.nn.Module):
         return self.vae.decode(latent_sample, return_dict=False)[0]
 
 
+class VaeEncoderWrapper(torch.nn.Module):
+    def __init__(self, vae: AutoencoderKL):
+        super().__init__()
+        self.vae = vae
+
+    def forward(self, sample: torch.Tensor) -> torch.Tensor:
+        return self.vae.encode(sample).latent_dist.mean * self.vae.config.scaling_factor
+
+
 def inspect_onnx(path: Path) -> None:
     model = onnx.load(str(path), load_external_data=False)
     inputs = [
@@ -123,8 +132,8 @@ def main() -> None:
     parser.add_argument(
         "--subs",
         nargs="+",
-        default=["text_encoder", "text_encoder_2", "unet", "vae_decoder"],
-        choices=["text_encoder", "text_encoder_2", "unet", "vae_decoder"],
+        default=["text_encoder", "text_encoder_2", "unet", "vae_decoder", "vae_encoder"],
+        choices=["text_encoder", "text_encoder_2", "unet", "vae_decoder", "vae_encoder"],
         help="Submodels to export",
     )
     args = parser.parse_args()
@@ -203,7 +212,7 @@ def main() -> None:
         del unet, unet_raw
 
     if "vae_decoder" in args.subs:
-        print("[4/4] Exporting vae_decoder...")
+        print("Exporting vae_decoder...")
         vae_raw = AutoencoderKL.from_pretrained(args.base_src / "vae", torch_dtype=dtype)
         vae_dec = VaeDecoderWrapper(vae_raw)
         latent_in = torch.randn((1, 4, latent_h, latent_w), dtype=dtype)
@@ -215,7 +224,22 @@ def main() -> None:
             args.dst / "vae_decoder" / "model.onnx",
             args.opset,
         )
-        del vae_dec, vae_raw
+
+    if "vae_encoder" in args.subs:
+        print("Exporting vae_encoder...")
+        if 'vae_raw' not in locals():
+            vae_raw = AutoencoderKL.from_pretrained(args.base_src / "vae", torch_dtype=dtype)
+        vae_enc = VaeEncoderWrapper(vae_raw)
+        sample_in = torch.randn((1, 3, args.height, args.width), dtype=dtype)
+        export_submodel(
+            vae_enc,
+            (sample_in,),
+            ["sample"],
+            ["latent_sample"],
+            args.dst / "vae_encoder" / "model.onnx",
+            args.opset,
+        )
+        del vae_raw, vae_enc
 
     print("Done.")
 
