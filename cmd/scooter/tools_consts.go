@@ -729,6 +729,10 @@ func getImageTools() []Tool {
 							Type:        "integer",
 							Description: "Optional number of CLIP layers to skip (default 2).",
 						},
+						"with_pose": {
+							Type:        "string",
+							Description: "Optional input PNG image file path to extract pose/keypoints, draw pose skeleton, and feed into image generation.",
+						},
 					},
 					Required: []string{"prompt"},
 				},
@@ -769,6 +773,7 @@ type GenerateImageArgs struct {
 	Seed          int64         `json:"seed,omitempty"`
 	GuidanceScale FlexibleFloat `json:"guidance_scale,omitempty"`
 	ClipSkip      FlexibleInt   `json:"clip_skip,omitempty"`
+	WithPose      string        `json:"with_pose,omitempty"`
 }
 
 type DescribeImageArgs struct {

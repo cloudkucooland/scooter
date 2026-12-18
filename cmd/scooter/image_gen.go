@@ -222,7 +222,7 @@ func readPNGMetadata(r io.Reader) (map[string]string, error) {
 	return meta, nil
 }
 
-func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel string, vaeScale float32, prompt, negativePrompt, outputPath string, steps int, seed int64, guidanceScale float32, clipSkip int, img2imgPath string, strength float32, progressFn func(step, total int)) (string, time.Duration, error) {
+func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel string, vaeScale float32, prompt, negativePrompt, outputPath string, steps int, seed int64, guidanceScale float32, clipSkip int, img2imgPath string, strength float32, withPosePath string, progressFn func(step, total int)) (string, time.Duration, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return "", 0, fmt.Errorf("prompt is required")
@@ -242,6 +242,53 @@ func generateImageFile(ctx context.Context, modelDir, vaeModel, unetModel string
 	absOutPath, err := validatePath(outputPath)
 	if err != nil {
 		return "", 0, err
+	}
+
+	if strings.TrimSpace(withPosePath) != "" {
+		targetPosePath, err := validatePath(withPosePath)
+		if err != nil {
+			if info, statErr := os.Stat(withPosePath); statErr == nil && !info.IsDir() {
+				if abs, absErr := filepath.Abs(withPosePath); absErr == nil {
+					targetPosePath = abs
+				} else {
+					targetPosePath = withPosePath
+				}
+			} else {
+				return "", 0, err
+			}
+		}
+		posePipe, err := rknn.LoadPosePipeline("yolov8s-pose.rknn")
+		if err != nil {
+			return "", 0, fmt.Errorf("load pose pipeline for --with-pose %s: %w", targetPosePath, err)
+		}
+		defer posePipe.Close()
+
+		res, err := posePipe.DetectImageFile(ctx, targetPosePath, 0.25, 0.45)
+		if err != nil {
+			return "", 0, fmt.Errorf("detect pose in %s: %w", targetPosePath, err)
+		}
+		if len(res.Detections) == 0 {
+			return "", 0, fmt.Errorf("no human pose detected in %s", targetPosePath)
+		}
+		guidanceFile, err := os.CreateTemp("", "scooter-pose-guidance-*.png")
+		if err != nil {
+			return "", 0, fmt.Errorf("create temporary pose guidance image: %w", err)
+		}
+		guidancePath := guidanceFile.Name()
+		if err := guidanceFile.Close(); err != nil {
+			_ = os.Remove(guidancePath)
+			return "", 0, fmt.Errorf("close temporary pose guidance image: %w", err)
+		}
+		defer os.Remove(guidancePath)
+		drawnPath, err := rknn.DrawPoseGuidanceOnImageFile(targetPosePath, res, guidancePath, 0.25)
+		if err != nil {
+			_ = os.Remove(guidancePath)
+			return "", 0, fmt.Errorf("draw pose guidance on image %s: %w", targetPosePath, err)
+		}
+		img2imgPath = drawnPath
+		if strength <= 0 {
+			strength = 0.75
+		}
 	}
 
 	modelDir = rknn.GetRKNNModelPath(modelDir)

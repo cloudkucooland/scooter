@@ -227,7 +227,7 @@ func TestDescribeCommandInAvailableCommands(t *testing.T) {
 }
 
 func TestParseImagineCommandArgs(t *testing.T) {
-	prompt, outPath, steps, seed, guidance, negative, modelPath, vaePath, unetPath, vaeScale, err := parseImagineCommandArgs(`a red scooter --out test.png --steps 7 --seed 42 --guidance 1.8 --negative "extra wheels" --model /path/model --vae-model /path/vae --unet-model /path/unet --vae-scale 0.25`)
+	prompt, outPath, steps, seed, guidance, negative, modelPath, vaePath, unetPath, vaeScale, withPosePath, err := parseImagineCommandArgs(`a red scooter --out test.png --steps 7 --seed 42 --guidance 1.8 --negative "extra wheels" --model /path/model --vae-model /path/vae --unet-model /path/unet --vae-scale 0.25 --with-pose input_pose.png`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,20 +243,23 @@ func TestParseImagineCommandArgs(t *testing.T) {
 	if vaeScale != 0.25 {
 		t.Errorf("expected vaeScale 0.25, got %f", vaeScale)
 	}
+	if withPosePath != "input_pose.png" {
+		t.Errorf("expected withPosePath 'input_pose.png', got %q", withPosePath)
+	}
 	if steps != 7 || seed != 42 || negative != "extra wheels" || modelPath != "/path/model" || vaePath != "/path/vae" || unetPath != "/path/unet" {
-		t.Errorf("unexpected parsed values: steps=%d seed=%d negative=%q model=%q vae=%q unet=%q scale=%f", steps, seed, negative, modelPath, vaePath, unetPath, vaeScale)
+		t.Errorf("unexpected parsed values: steps=%d seed=%d negative=%q model=%q vae=%q unet=%q scale=%f withPose=%q", steps, seed, negative, modelPath, vaePath, unetPath, vaeScale, withPosePath)
 	}
 }
 
 func TestParseImagineNegativePromptAndPromptOrdering(t *testing.T) {
-	prompt, _, _, _, _, negative, _, _, _, _, err := parseImagineCommandArgs(`--negative "no text, no watermark" a red scooter --guidance 1.5`)
+	prompt, _, _, _, _, negative, _, _, _, _, _, err := parseImagineCommandArgs(`--negative "no text, no watermark" a red scooter --guidance 1.5`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if prompt != "a red scooter" || negative != "no text, no watermark" {
 		t.Fatalf("got prompt=%q negative=%q", prompt, negative)
 	}
-	prompt, _, _, _, _, negative, _, _, _, _, err = parseImagineCommandArgs(`--negative none a red scooter`)
+	prompt, _, _, _, _, negative, _, _, _, _, _, err = parseImagineCommandArgs(`--negative none a red scooter`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +267,7 @@ func TestParseImagineNegativePromptAndPromptOrdering(t *testing.T) {
 		t.Fatalf("got prompt=%q negative=%q", prompt, negative)
 	}
 
-	prompt, _, _, _, _, negative, _, _, _, _, err = parseImagineCommandArgs(`-n "no logos, no text" a blue scooter`)
+	prompt, _, _, _, _, negative, _, _, _, _, _, err = parseImagineCommandArgs(`-n "no logos, no text" a blue scooter`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,6 +284,7 @@ func TestParseImagineRejectsInvalidOptions(t *testing.T) {
 		{name: "unterminated negative quote", args: `a red scooter --negative "no text`},
 		{name: "missing negative value", args: `a red scooter --negative`},
 		{name: "missing output value", args: `a red scooter --out`},
+		{name: "missing with-pose value", args: `a red scooter --with-pose`},
 		{name: "invalid steps", args: `a red scooter --steps many`},
 		{name: "invalid seed", args: `a red scooter --seed many`},
 		{name: "invalid guidance", args: `a red scooter --guidance many`},
@@ -288,7 +292,7 @@ func TestParseImagineRejectsInvalidOptions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, _, _, _, _, _, _, _, _, _, err := parseImagineCommandArgs(tt.args); err == nil {
+			if _, _, _, _, _, _, _, _, _, _, _, err := parseImagineCommandArgs(tt.args); err == nil {
 				t.Fatalf("expected error parsing %q", tt.args)
 			}
 		})

@@ -376,6 +376,10 @@ func main() {
 						Value: 0.75,
 						Usage: "Denoising strength for --img2img (0.0-1.0)",
 					},
+					&cli.StringFlag{
+						Name:  "with-pose",
+						Usage: "Source image file for pose estimation and guidance (overlay drawn pose into generation)",
+					},
 				},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
 					prompt := cmd.String("prompt")
@@ -410,6 +414,7 @@ func main() {
 						int(cmd.Int("clip-skip")),
 						cmd.String("img2img"),
 						float32(cmd.Float64("strength")),
+						cmd.String("with-pose"),
 						nil,
 					)
 					if err != nil {
