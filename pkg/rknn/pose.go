@@ -197,8 +197,17 @@ func (pp *PosePipeline) Detect(ctx context.Context, img image.Image, confThresho
 }
 
 func parsePoseDetections(outputs [][]float32, modelW, modelH, imgW, imgH int, confThresh, iouThresh float32) []PoseDetection {
-	if len(outputs) == 0 {
+	if len(outputs) == 0 || modelW <= 0 || modelH <= 0 || imgW <= 0 || imgH <= 0 {
 		return nil
+	}
+	if math.IsNaN(float64(confThresh)) || math.IsInf(float64(confThresh), 0) || math.IsNaN(float64(iouThresh)) || math.IsInf(float64(iouThresh), 0) {
+		return nil
+	}
+	if confThresh <= 0 {
+		confThresh = 0.25
+	}
+	if iouThresh <= 0 {
+		iouThresh = 0.45
 	}
 
 	if len(outputs) >= 9 {
@@ -233,9 +242,16 @@ func parsePoseDetections(outputs [][]float32, modelW, modelH, imgW, imgH int, co
 			}
 			boxData := outputs[sc.boxIdx]
 			clsData := outputs[sc.clsIdx]
+			hw := sc.H * sc.W
+			if len(boxData) < 64*hw || len(clsData) < hw {
+				continue
+			}
 			var kptData []float32
 			if sc.kptIdx < len(outputs) {
 				kptData = outputs[sc.kptIdx]
+				if len(kptData) < 51*hw {
+					kptData = nil
+				}
 			}
 
 			H, W, stride := sc.H, sc.W, sc.stride
@@ -269,8 +285,7 @@ func parsePoseDetections(outputs [][]float32, modelW, modelH, imgW, imgH int, co
 					}
 
 					var kpts []Keypoint
-					if len(kptData) >= 51*(H*W) {
-						hw := H * W
+					if len(kptData) >= 51*hw {
 						for k := 0; k < 17; k++ {
 							kxRaw := kptData[(k*3+0)*hw+y*W+x]
 							kyRaw := kptData[(k*3+1)*hw+y*W+x]
@@ -537,4 +552,109 @@ func DrawPoseOnImageFile(imagePath string, res *PoseResult, outputPath string, m
 	}
 
 	return outputPath, nil
+}
+
+func DrawPoseGuidanceOnImageFile(imagePath string, res *PoseResult, outputPath string, minConf float32) (string, error) {
+	if res == nil {
+		return "", fmt.Errorf("pose result is nil")
+	}
+	f, err := os.Open(imagePath)
+	if err != nil {
+		return "", fmt.Errorf("open image %s: %w", imagePath, err)
+	}
+	defer f.Close()
+
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return "", fmt.Errorf("decode image %s: %w", imagePath, err)
+	}
+
+	bounds := img.Bounds()
+	rgba := image.NewRGBA(bounds)
+	draw.Draw(rgba, bounds, &image.Uniform{C: color.Black}, image.Point{}, draw.Src)
+
+	if minConf <= 0 {
+		minConf = 25.0
+	} else if minConf <= 1.0 {
+		minConf = minConf * 100.0
+	}
+
+	cyan := color.RGBA{0, 255, 255, 255}
+	green := color.RGBA{0, 255, 0, 255}
+	orange := color.RGBA{255, 160, 0, 255}
+
+	for _, det := range res.Detections {
+		x1, y1 := clampPoseCoordinate(det.X1, bounds.Min.X, bounds.Max.X-1), clampPoseCoordinate(det.Y1, bounds.Min.Y, bounds.Max.Y-1)
+		x2, y2 := clampPoseCoordinate(det.X2, bounds.Min.X, bounds.Max.X-1), clampPoseCoordinate(det.Y2, bounds.Min.Y, bounds.Max.Y-1)
+		drawRect(rgba, x1, y1, x2, y2, orange, 2)
+
+		kpMap := make(map[string]Keypoint)
+		for _, kp := range det.Keypoints {
+			kpMap[kp.Label] = kp
+		}
+
+		for _, pair := range COCOSkeleton {
+			a, b := pair[0], pair[1]
+			kpa, ok1 := kpMap[a]
+			kpb, ok2 := kpMap[b]
+			if ok1 && ok2 {
+				confA := kpa.Confidence
+				if confA <= 1.0 {
+					confA *= 100.0
+				}
+				confB := kpb.Confidence
+				if confB <= 1.0 {
+					confB *= 100.0
+				}
+				if confA >= minConf && confB >= minConf {
+					drawLine(rgba,
+						clampPoseCoordinate(kpa.X, bounds.Min.X, bounds.Max.X-1),
+						clampPoseCoordinate(kpa.Y, bounds.Min.Y, bounds.Max.Y-1),
+						clampPoseCoordinate(kpb.X, bounds.Min.X, bounds.Max.X-1),
+						clampPoseCoordinate(kpb.Y, bounds.Min.Y, bounds.Max.Y-1), cyan, 2)
+				}
+			}
+		}
+
+		for _, kp := range det.Keypoints {
+			conf := kp.Confidence
+			if conf <= 1.0 {
+				conf *= 100.0
+			}
+			if conf >= minConf {
+				drawCircle(rgba, clampPoseCoordinate(kp.X, bounds.Min.X, bounds.Max.X-1), clampPoseCoordinate(kp.Y, bounds.Min.Y, bounds.Max.Y-1), 4, green)
+			}
+		}
+	}
+
+	if outputPath == "" {
+		ext := filepath.Ext(imagePath)
+		stem := strings.TrimSuffix(filepath.Base(imagePath), ext)
+		outputPath = filepath.Join(filepath.Dir(imagePath), stem+"_pose_guidance.png")
+	}
+
+	outF, err := os.Create(outputPath)
+	if err != nil {
+		return "", fmt.Errorf("create output image %s: %w", outputPath, err)
+	}
+	defer outF.Close()
+
+	if err := png.Encode(outF, rgba); err != nil {
+		return "", fmt.Errorf("encode png %s: %w", outputPath, err)
+	}
+
+	return outputPath, nil
+}
+
+func clampPoseCoordinate(value float32, minValue, maxValue int) int {
+	if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+		return minValue
+	}
+	if value <= float32(minValue) {
+		return minValue
+	}
+	if value >= float32(maxValue) {
+		return maxValue
+	}
+	return int(value)
 }

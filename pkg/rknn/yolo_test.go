@@ -5,6 +5,10 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/png"
+	"math"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -138,5 +142,83 @@ func TestPreprocessYOLOInputSynthetic(t *testing.T) {
 	tensor := preprocessYOLOInput(img, 640, 640, false)
 	if len(tensor) != 640*640*3 {
 		t.Errorf("expected tensor length %d, got %d", 640*640*3, len(tensor))
+	}
+}
+
+func TestDrawPoseGuidanceOnImageFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	inPath := filepath.Join(tmpDir, "input.png")
+	outPath := filepath.Join(tmpDir, "output_guidance.png")
+
+	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	f, err := os.Create(inPath)
+	if err != nil {
+		t.Fatalf("failed to create temp input image: %v", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		t.Fatalf("failed to encode temp input png: %v", err)
+	}
+	f.Close()
+
+	res := &PoseResult{
+		Detections: []PoseDetection{
+			{
+				ClassID:    0,
+				Label:      "person",
+				Confidence: 0.9,
+				X1:         10,
+				Y1:         10,
+				X2:         50,
+				Y2:         90,
+				Keypoints: []Keypoint{
+					{Index: 0, Label: "nose", X: 30, Y: 20, Confidence: 0.95},
+					{Index: 5, Label: "left_shoulder", X: 20, Y: 40, Confidence: 0.90},
+				},
+			},
+		},
+	}
+
+	drawn, err := DrawPoseGuidanceOnImageFile(inPath, res, outPath, 0.25)
+	if err != nil {
+		t.Fatalf("DrawPoseGuidanceOnImageFile error = %v", err)
+	}
+	if drawn != outPath {
+		t.Errorf("expected output path %q, got %q", outPath, drawn)
+	}
+
+	if _, err := os.Stat(outPath); err != nil {
+		t.Errorf("expected output file to exist: %v", err)
+	}
+
+	outFile, err := os.Open(outPath)
+	if err != nil {
+		t.Fatalf("open guidance image: %v", err)
+	}
+	got, _, err := image.Decode(outFile)
+	_ = outFile.Close()
+	if err != nil {
+		t.Fatalf("decode guidance image: %v", err)
+	}
+	background := color.RGBAModel.Convert(got.At(70, 70)).(color.RGBA)
+	if background != (color.RGBA{0, 0, 0, 255}) {
+		t.Errorf("background pixel = %v, want opaque black", background)
+	}
+	nose := color.RGBAModel.Convert(got.At(30, 20)).(color.RGBA)
+	if nose != (color.RGBA{0, 255, 0, 255}) {
+		t.Errorf("nose keypoint pixel = %v, want green keypoint", nose)
+	}
+}
+
+func TestParsePoseDetectionsRejectsInvalidOutputSizes(t *testing.T) {
+	outputs := make([][]float32, 9)
+	for i := range outputs {
+		outputs[i] = []float32{float32(math.NaN())}
+	}
+	if got := parsePoseDetections(outputs, 640, 640, 640, 640, 0.25, 0.45); len(got) != 0 {
+		t.Fatalf("parsePoseDetections() returned %d detections for truncated outputs", len(got))
+	}
+	if got := parsePoseDetections(outputs, 0, 640, 640, 640, 0.25, 0.45); len(got) != 0 {
+		t.Fatalf("parsePoseDetections() returned detections for invalid model dimensions")
 	}
 }
