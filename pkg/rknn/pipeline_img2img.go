@@ -89,16 +89,12 @@ func (p *Pipeline) encodeVAE(img image.Image) ([]float32, error) {
 	if err != nil {
 		return nil, fmt.Errorf("VAE encoder read output: %w", err)
 	}
-
 	latents, err := p.formatLatentFromOutput(rawOut, bufs.outputsAttr[0], latentH, latentW)
 	if err != nil {
 		return nil, fmt.Errorf("VAE encoder format output latents: %w", err)
 	}
 
-	scaleFactor := p.VAEScale
-	for i := range latents {
-		latents[i] *= scaleFactor
-	}
+	diagPrintf("[DIAG] encodeVAE output latents: %s\n", ComputeTensorStats(latents))
 
 	return latents, nil
 }
@@ -136,18 +132,36 @@ func (p *Pipeline) initLatentsFromImage(img image.Image, strength float32, seed 
 	latents := make([]float32, len(z0))
 	copy(latents, z0)
 
-	if startStep > 0 && startStep < len(p.Sched.Timesteps) {
+	if startStep >= 0 && startStep < len(p.Sched.Timesteps) {
 		timestep := p.Sched.Timesteps[startStep]
 		timestep = p.Sched.clampTimestep(timestep)
 		alphaProdT := p.Sched.AlphasCumprod[timestep]
 		sqrtAlphaT := math.Sqrt(alphaProdT)
 		sqrtBetaT := math.Sqrt(1.0 - alphaProdT)
 
-		for i := range latents {
-			noise := p.Sched.rng.NormFloat64()
-			latents[i] = float32(sqrtAlphaT*float64(z0[i]) + sqrtBetaT*noise)
+		descending := false
+		if len(p.Sched.Timesteps) > 1 && p.Sched.Timesteps[0] > p.Sched.Timesteps[len(p.Sched.Timesteps)-1] {
+			descending = true
 		}
-		p.Sched.stepIndex = startStep
+
+		diagPrintf("[DIAG] initLatentsFromImage: totalSteps=%d, startStep=%d, timestep=%d, alphaProdT=%f\n", totalSteps, startStep, timestep, alphaProdT)
+		diagPrintf("[DIAG] initLatentsFromImage: len(Timesteps)=%d, descending=%v (Timesteps[0]=%d, Timesteps[last]=%d)\n", len(p.Sched.Timesteps), descending, p.Sched.Timesteps[0], p.Sched.Timesteps[len(p.Sched.Timesteps)-1])
+		diagPrintf("[DIAG] initLatentsFromImage: sqrtAlphaT=%f, sqrtBetaT=%f\n", sqrtAlphaT, sqrtBetaT)
+
+		if startStep > 0 {
+			for i := range latents {
+				noise := p.Sched.rng.NormFloat64()
+				if (p.Sched.Mode == "euler" || len(p.Sched.Sigmas) > 0) && p.Sched.Mode != "lcm" && startStep < len(p.Sched.Sigmas) {
+					sigma := p.Sched.Sigmas[startStep]
+					latents[i] = float32(float64(z0[i]) + sigma*noise)
+				} else {
+					latents[i] = float32(sqrtAlphaT*float64(z0[i]) + sqrtBetaT*noise)
+				}
+			}
+			p.Sched.stepIndex = startStep
+		} else {
+			p.Sched.stepIndex = 0
+		}
 	} else {
 		p.Sched.stepIndex = 0
 	}

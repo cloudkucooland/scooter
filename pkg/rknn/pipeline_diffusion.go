@@ -164,10 +164,11 @@ func (p *Pipeline) runDiffusionSD15WithLatents(ctx context.Context, condEmbeds, 
 		return p.formatLatentFromOutputInto(dst, dst, bufs.outputsAttr[0], latentH, latentW)
 	}
 
-	for {
+	for i := 0; ; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		stepIdx := p.Sched.stepIndex
 		timestep, ok := p.Sched.NextTimestep()
 		if !ok {
 			break
@@ -175,6 +176,7 @@ func (p *Pipeline) runDiffusionSD15WithLatents(ctx context.Context, condEmbeds, 
 		if progressFn != nil {
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
+		latentStdBefore := ComputeTensorStats(latents).Std
 
 		scaledIn = p.Sched.ScaleModelInputInto(scaledIn, latents, timestep)
 		var noisePred []float32
@@ -200,11 +202,14 @@ func (p *Pipeline) runDiffusionSD15WithLatents(ctx context.Context, condEmbeds, 
 			}
 			noisePred = condOut
 		}
+		predStd := ComputeTensorStats(noisePred).Std
 
 		latents, err = p.stepSchedulerInto(latents, noisePred, timestep, latents)
 		if err != nil {
 			return nil, fmt.Errorf("scheduler step: %w", err)
 		}
+		latentStdAfter := ComputeTensorStats(latents).Std
+		diagPrintf("[DIAG] SD15 diffusion step: i=%d, stepIndex=%d, timestep=%d, latentStdBefore=%f, predStd=%f, latentStdAfter=%f\n", i, stepIdx, timestep, latentStdBefore, predStd, latentStdAfter)
 	}
 
 	releaseUNet()
@@ -230,10 +235,11 @@ func (p *Pipeline) runDiffusionSD15LCMWithBufsAndLatents(ctx context.Context, bu
 	}
 
 	var scaledIn, nhwcIn, rawOut, nchwOut []float32
-	for {
+	for i := 0; ; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		stepIdx := p.Sched.stepIndex
 		timestep, ok := p.Sched.NextTimestep()
 		if !ok {
 			break
@@ -241,6 +247,7 @@ func (p *Pipeline) runDiffusionSD15LCMWithBufsAndLatents(ctx context.Context, bu
 		if progressFn != nil {
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
+		latentStdBefore := ComputeTensorStats(latents).Std
 
 		scaledIn = p.Sched.ScaleModelInputInto(scaledIn, latents, timestep)
 		sample, err := p.formatLatentForInputInto(nhwcIn, scaledIn, bufs.inputsAttr[0], latentH, latentW)
@@ -271,10 +278,14 @@ func (p *Pipeline) runDiffusionSD15LCMWithBufsAndLatents(ctx context.Context, bu
 		if bufs.outputsAttr[0].Fmt == RKNN_TENSOR_NHWC {
 			nchwOut = modelOutput
 		}
+		predStd := ComputeTensorStats(modelOutput).Std
+
 		latents, err = p.stepSchedulerInto(latents, modelOutput, timestep, latents)
 		if err != nil {
 			return nil, fmt.Errorf("LCM scheduler step: %w", err)
 		}
+		latentStdAfter := ComputeTensorStats(latents).Std
+		diagPrintf("[DIAG] SD15 LCM diffusion step: i=%d, stepIndex=%d, timestep=%d, latentStdBefore=%f, predStd=%f, latentStdAfter=%f\n", i, stepIdx, timestep, latentStdBefore, predStd, latentStdAfter)
 	}
 
 	return latents, nil
@@ -649,10 +660,11 @@ func (p *Pipeline) runDiffusionSDXLWithLatents(ctx context.Context, promptEmbeds
 		return dst, nil
 	}
 
-	for {
+	for i := 0; ; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		stepIdx := p.Sched.stepIndex
 		timestep, ok := p.Sched.NextTimestep()
 		if !ok {
 			break
@@ -660,6 +672,7 @@ func (p *Pipeline) runDiffusionSDXLWithLatents(ctx context.Context, promptEmbeds
 		if progressFn != nil {
 			progressFn(p.Sched.stepIndex+1, p.Sched.Steps)
 		}
+		latentStdBefore := ComputeTensorStats(latents).Std
 
 		scaledIn = p.Sched.ScaleModelInputInto(scaledIn, latents, timestep)
 		scaledLatents, err := p.formatLatentForInputInto(nhwcIn, scaledIn, bufs.inputsAttr[binding.sampleIdx], latentH, latentW)
@@ -692,10 +705,14 @@ func (p *Pipeline) runDiffusionSDXLWithLatents(ctx context.Context, promptEmbeds
 			}
 			outData = condOut
 		}
+		predStd := ComputeTensorStats(outData).Std
+
 		latents, err = p.stepSchedulerInto(latents, outData, timestep, latents)
 		if err != nil {
 			return nil, fmt.Errorf("SDXL scheduler step: %w", err)
 		}
+		latentStdAfter := ComputeTensorStats(latents).Std
+		diagPrintf("[DIAG] SDXL diffusion step: i=%d, stepIndex=%d, timestep=%d, latentStdBefore=%f, predStd=%f, latentStdAfter=%f\n", i, stepIdx, timestep, latentStdBefore, predStd, latentStdAfter)
 	}
 
 	releaseUNet()

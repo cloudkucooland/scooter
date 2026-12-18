@@ -360,6 +360,27 @@ func (s *Scheduler) stepLCMIntoWithNoise(nextSample, modelOutput []float32, time
 	sqrtAlphaPrev := math.Sqrt(alphaProdTPrev)
 	sqrtBetaPrev := math.Sqrt(betaProdTPrev)
 
+	var sumPred, sumSqPred, dotProduct, sumSampleSq, sumPredSq float64
+	for i := range sample {
+		sVal := float64(sample[i])
+		pVal := float64(modelOutput[i])
+		sumPred += pVal
+		sumSqPred += pVal * pVal
+		dotProduct += sVal * pVal
+		sumSampleSq += sVal * sVal
+		sumPredSq += pVal * pVal
+	}
+	n := float64(len(sample))
+	predMean := sumPred / n
+	predStd := math.Sqrt(math.Max(0, (sumSqPred/n)-(predMean*predMean)))
+	cosine := 0.0
+	denom := math.Sqrt(sumSampleSq * sumPredSq)
+	if denom > 0 {
+		cosine = dotProduct / denom
+	}
+	diagPrintf("[DIAG] scheduler stepIndex=%d timestep=%d alphaProdT=%f alphaProdTPrev=%f predMean=%f predStd=%f cosine=%.4f\n",
+		s.stepIndex, timestep, alphaProdT, alphaProdTPrev, predMean, predStd, cosine)
+
 	for i := range sample {
 		x := float64(sample[i])
 		m := float64(modelOutput[i])
