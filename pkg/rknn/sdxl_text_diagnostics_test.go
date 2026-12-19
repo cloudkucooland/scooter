@@ -1,6 +1,7 @@
 package rknn
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -74,7 +75,7 @@ func TestSDXLTextConditioningDiagnostics(t *testing.T) {
 				t.Fatalf("invalid dual tokenization: %v", err)
 			}
 
-			encoded, err := pipe.encodeDualTextDetailed(ids1, ids2)
+			encoded, err := pipe.encodeDualTextDetailed(context.Background(), ids1, ids2)
 			if err != nil {
 				t.Fatalf("encodeDualTextDetailed: %v", err)
 			}

@@ -1,6 +1,7 @@
 package rknn
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -34,7 +35,13 @@ func (p *Pipeline) effectiveClipSkip() int {
 	return 2
 }
 
-func (p *Pipeline) encodeSingleText(ids []int32) ([]float32, error) {
+func (p *Pipeline) encodeSingleText(ctx context.Context, ids []int32) ([]float32, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(ids) != clipMaxLength {
 		return nil, fmt.Errorf("text_encoder input has %d token IDs, expected %d", len(ids), clipMaxLength)
 	}
@@ -44,7 +51,7 @@ func (p *Pipeline) encodeSingleText(ids []int32) ([]float32, error) {
 	}
 	defer func() { _ = enc.Close() }()
 
-	outs, attrs, err := runSubmodelZeroCopy(enc, func(mem *TensorMem, attr TensorAttr) error {
+	outs, attrs, err := runSubmodelZeroCopyContext(ctx, enc, func(mem *TensorMem, attr TensorAttr) error {
 		return writeTokenIDsToMem(mem, attr, ids)
 	})
 	if err != nil {
@@ -270,19 +277,25 @@ type sdxlTextEncoding struct {
 	promptEmbeds []float32
 }
 
-func (p *Pipeline) encodeDualText(ids1, ids2 []int32) (promptEmbeds []float32, pooledEmbeds []float32, err error) {
-	encoded, err := p.encodeDualTextDetailed(ids1, ids2)
+func (p *Pipeline) encodeDualText(ctx context.Context, ids1, ids2 []int32) (promptEmbeds []float32, pooledEmbeds []float32, err error) {
+	encoded, err := p.encodeDualTextDetailed(ctx, ids1, ids2)
 	if err != nil {
 		return nil, nil, err
 	}
 	return encoded.promptEmbeds, encoded.pooledEmbeds, nil
 }
 
-func (p *Pipeline) encodeDualTextDetailed(ids1, ids2 []int32) (sdxlTextEncoding, error) {
+func (p *Pipeline) encodeDualTextDetailed(ctx context.Context, ids1, ids2 []int32) (sdxlTextEncoding, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return sdxlTextEncoding{}, err
+	}
 	if len(ids2) != clipMaxLength {
 		return sdxlTextEncoding{}, fmt.Errorf("text_encoder_2 input has %d token IDs, expected %d", len(ids2), clipMaxLength)
 	}
-	hidden1, err := p.encodeSingleText(ids1)
+	hidden1, err := p.encodeSingleText(ctx, ids1)
 	if err != nil {
 		return sdxlTextEncoding{}, err
 	}
@@ -293,7 +306,7 @@ func (p *Pipeline) encodeDualTextDetailed(ids1, ids2 []int32) (sdxlTextEncoding,
 	}
 	defer func() { _ = enc2.Close() }()
 
-	outs2, attrs2, err := runSubmodelZeroCopy(enc2, func(mem *TensorMem, attr TensorAttr) error {
+	outs2, attrs2, err := runSubmodelZeroCopyContext(ctx, enc2, func(mem *TensorMem, attr TensorAttr) error {
 		return writeTokenIDsToMem(mem, attr, ids2)
 	})
 	if err != nil {

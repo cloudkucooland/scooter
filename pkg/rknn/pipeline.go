@@ -217,7 +217,7 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 	var latents []float32
 	if p.IsSD15 {
 		ids, _ := p.Tok.EncodeDual(prompt)
-		condEmbeds, err := p.encodeSingleText(ids)
+		condEmbeds, err := p.encodeSingleText(ctx, ids)
 		if err != nil {
 			return nil, fmt.Errorf("text encoding failed: %w", err)
 		}
@@ -228,7 +228,7 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 				return nil, err
 			}
 			uncondIDs, _ := p.Tok.EncodeDual(negativePrompt)
-			uncondEmbeds, err = p.encodeSingleText(uncondIDs)
+			uncondEmbeds, err = p.encodeSingleText(ctx, uncondIDs)
 			if err != nil {
 				return nil, fmt.Errorf("uncond text encoding failed: %w", err)
 			}
@@ -244,7 +244,7 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 	} else {
 		ids1, ids2 := p.Tok.EncodeDual(prompt)
 		logSDXLTokenizationDebug("prompt", prompt, ids1, ids2)
-		promptEmbeds, pooledEmbeds, err := p.encodeDualText(ids1, ids2)
+		promptEmbeds, pooledEmbeds, err := p.encodeDualText(ctx, ids1, ids2)
 		if err != nil {
 			return nil, fmt.Errorf("text encoding failed: %w", err)
 		}
@@ -256,7 +256,7 @@ func (p *Pipeline) GenerateWithNegative(ctx context.Context, prompt, negativePro
 			}
 			uncondIDs1, uncondIDs2 := p.Tok.EncodeDual(negativePrompt)
 			logSDXLTokenizationDebug("negative prompt", negativePrompt, uncondIDs1, uncondIDs2)
-			uncondPromptEmbeds, uncondPooledEmbeds, err = p.encodeDualText(uncondIDs1, uncondIDs2)
+			uncondPromptEmbeds, uncondPooledEmbeds, err = p.encodeDualText(ctx, uncondIDs1, uncondIDs2)
 			if err != nil {
 				return nil, fmt.Errorf("uncond text encoding failed: %w", err)
 			}

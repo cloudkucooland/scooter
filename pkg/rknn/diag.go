@@ -211,7 +211,7 @@ func (p *Pipeline) GenerateWithDiagnostics(ctx context.Context, prompt string, s
 	}
 
 	ids1, ids2 := p.Tok.EncodeDual(prompt)
-	promptEmbeds, pooledEmbeds, err := p.encodeDualText(ids1, ids2)
+	promptEmbeds, pooledEmbeds, err := p.encodeDualText(ctx, ids1, ids2)
 	if err != nil {
 		return nil, fmt.Errorf("encodeDualText: %w", err)
 	}
