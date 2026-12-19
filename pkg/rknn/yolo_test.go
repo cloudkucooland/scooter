@@ -201,8 +201,8 @@ func TestDrawPoseGuidanceOnImageFile(t *testing.T) {
 		t.Fatalf("decode guidance image: %v", err)
 	}
 	background := color.RGBAModel.Convert(got.At(70, 70)).(color.RGBA)
-	if background != (color.RGBA{0, 0, 0, 255}) {
-		t.Errorf("background pixel = %v, want opaque black", background)
+	if background == (color.RGBA{0, 0, 0, 255}) {
+		t.Errorf("background pixel = %v, want random RGB noise", background)
 	}
 	nose := color.RGBAModel.Convert(got.At(30, 20)).(color.RGBA)
 	if nose != (color.RGBA{0, 255, 0, 255}) {

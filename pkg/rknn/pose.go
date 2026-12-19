@@ -8,10 +8,12 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 var COCOKeypointLabels = [17]string{
@@ -571,7 +573,17 @@ func DrawPoseGuidanceOnImageFile(imagePath string, res *PoseResult, outputPath s
 
 	bounds := img.Bounds()
 	rgba := image.NewRGBA(bounds)
-	draw.Draw(rgba, bounds, &image.Uniform{C: color.Black}, image.Point{}, draw.Src)
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			rgba.Set(x, y, color.RGBA{
+				R: uint8(rng.Intn(256)),
+				G: uint8(rng.Intn(256)),
+				B: uint8(rng.Intn(256)),
+				A: 255,
+			})
+		}
+	}
 
 	if minConf <= 0 {
 		minConf = 25.0
@@ -581,13 +593,8 @@ func DrawPoseGuidanceOnImageFile(imagePath string, res *PoseResult, outputPath s
 
 	cyan := color.RGBA{0, 255, 255, 255}
 	green := color.RGBA{0, 255, 0, 255}
-	orange := color.RGBA{255, 160, 0, 255}
 
 	for _, det := range res.Detections {
-		x1, y1 := clampPoseCoordinate(det.X1, bounds.Min.X, bounds.Max.X-1), clampPoseCoordinate(det.Y1, bounds.Min.Y, bounds.Max.Y-1)
-		x2, y2 := clampPoseCoordinate(det.X2, bounds.Min.X, bounds.Max.X-1), clampPoseCoordinate(det.Y2, bounds.Min.Y, bounds.Max.Y-1)
-		drawRect(rgba, x1, y1, x2, y2, orange, 2)
-
 		kpMap := make(map[string]Keypoint)
 		for _, kp := range det.Keypoints {
 			kpMap[kp.Label] = kp
@@ -611,7 +618,7 @@ func DrawPoseGuidanceOnImageFile(imagePath string, res *PoseResult, outputPath s
 						clampPoseCoordinate(kpa.X, bounds.Min.X, bounds.Max.X-1),
 						clampPoseCoordinate(kpa.Y, bounds.Min.Y, bounds.Max.Y-1),
 						clampPoseCoordinate(kpb.X, bounds.Min.X, bounds.Max.X-1),
-						clampPoseCoordinate(kpb.Y, bounds.Min.Y, bounds.Max.Y-1), cyan, 2)
+						clampPoseCoordinate(kpb.Y, bounds.Min.Y, bounds.Max.Y-1), cyan, 6)
 				}
 			}
 		}
@@ -622,7 +629,7 @@ func DrawPoseGuidanceOnImageFile(imagePath string, res *PoseResult, outputPath s
 				conf *= 100.0
 			}
 			if conf >= minConf {
-				drawCircle(rgba, clampPoseCoordinate(kp.X, bounds.Min.X, bounds.Max.X-1), clampPoseCoordinate(kp.Y, bounds.Min.Y, bounds.Max.Y-1), 4, green)
+				drawCircle(rgba, clampPoseCoordinate(kp.X, bounds.Min.X, bounds.Max.X-1), clampPoseCoordinate(kp.Y, bounds.Min.Y, bounds.Max.Y-1), 6, green)
 			}
 		}
 	}
