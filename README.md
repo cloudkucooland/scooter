@@ -5,7 +5,7 @@
 ## Features
 
 - **RK3588 NPU Acceleration:** Direct execution of local `.rkllm` language models and `.rknn` diffusion/vision models using `ebitengine/purego` with thread-safe NPU core scheduling and mutex synchronization.
-- **Local Image Generation & Img2Img (`imagine`):** Generate images locally on the NPU from text prompts using CLIP tokenization and UNet/VAE pipelines via the `generate_image` tool, `/imagine` TUI command, or `scooter imagine` subcommand. Supports output path, denoising steps, seed, guidance, negative prompts, and **Image-to-Image (img2img)** with adjustable denoising strength (`--img2img`, `--strength`).
+- **Local Image Generation & Img2Img / Pose Guidance (`imagine`):** Generate images locally on the NPU from text prompts using CLIP tokenization and UNet/VAE pipelines via the `generate_image` tool, `/imagine` TUI command, or `scooter imagine` subcommand. Supports output path, denoising steps, seed, guidance, negative prompts, **Image-to-Image (`--img2img`, `--strength`)**, and **Pose Guidance (`--with-pose`)** to detect human poses using YOLOv8-pose and overlay pose skeletons into the diffusion generation pipeline.
 - **Object Detection & Segmentation (`detect`):** Detect objects and bounding boxes using YOLOv8 models (`scooter detect`).
 - **Pose Estimation & Keypoints (`pose`):** Detect human poses and 17 COCO keypoints using YOLOv8-pose (`scooter pose`).
 - **Local Image Description (`describe`):** Describe and analyze images locally using RKNN vision models (such as `resnet50-v2`) via the `describe_image` tool or `scooter describe`.
@@ -50,10 +50,11 @@ Scooter uses clean subcommands powered by `urfave/cli/v3`:
   ```bash
   scooter --prompt "explain this codebase"
   ```
-- **Image Generation (Imagine / Img2Img):**
+- **Image Generation (Imagine / Img2Img / Pose Guidance):**
   ```bash
   scooter imagine "a red scooter parked on a cobblestone street at sunset" --steps 8 --guidance 1.5 --output scooter.png
   scooter imagine "transform into cybernetic art" --img2img input.png --strength 0.75 --output out.png
+  scooter imagine "a cyborg martial artist in dynamic action pose" --with-pose reference_pose.png --strength 0.8 --output cyborg.png
   ```
 - **Image Description:**
   ```bash
